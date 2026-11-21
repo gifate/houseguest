@@ -28,6 +28,7 @@ enum {
     SF_FN_FLUSH          = 15,
     SF_FN_SET_UTF8       = 16,
     SF_FN_MAP_FOLDER     = 17,
+    SF_FN_WAIT_FOR_MAPPINGS_CHANGES = 22,   /* VirtualBox 6.0 and later */
 };
 
 #define SF_MF_UTF8          0x00000001u   /* QUERY_MAPPINGS flags: values of the host interface */

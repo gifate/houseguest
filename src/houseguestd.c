@@ -21,6 +21,8 @@
  *          0 = leave the clock alone)
  *     -n   clock differences below this many ms are left alone (default 100)
  *     -s   from this many ms on the clock is set at once (default 2000)
+ *     -R   do not run commands for the host (houseguest run falls back to ssh)
+ *     -S   no supervisor (a killed daemon is not started again)
  *     -m   mount point (default /host)
  *
  * Clock: a difference of -s ms or more (-n ms at start) is set at once;
@@ -52,6 +54,8 @@
 #include <sys/neutrino.h>
 #include <sys/procmgr.h>
 #include <sys/wait.h>
+#include <spawn.h>
+#include <poll.h>
 
 struct hg_ocb;
 #define THREAD_POOL_PARAM_T dispatch_context_t
@@ -116,8 +120,12 @@ static unsigned       step_ms = 2000;       /* -s: from here on the clock is set
 static volatile int   clock_diff_ms;        /* host - guest at the last check */
 static volatile unsigned clock_steps, clock_slews;
 static char           cur_ip[64];
+static int            ip_checked;
 static const char    *cur_status = "starting";
 static int            no_supervisor;        /* -S */
+static int            run_disabled;         /* -R */
+static unsigned       runs_done;            /* commands run for the host */
+static volatile unsigned share_changes;     /* answers to "wait for mapping changes" */
 static int            ready_fd = -1;        /* supervised worker: write one byte when ready */
 static unsigned       restarts;             /* times the supervisor started a new worker (worker's copy: 0..) */
 static unsigned       old_clients;          /* HGCM clients of a killed run that we disconnected */
@@ -1340,8 +1348,10 @@ static void clock_sync(int first)
     clock_diff_ms = (int)diff;
     if (ad >= (first ? (int64_t)slew_min_ms : (int64_t)step_ms)) {
         struct timespec ts = { (time_t)(host_ms / 1000), (long)(host_ms % 1000) * 1000000L };
-        if (clock_settime(CLOCK_REALTIME, &ts) == 0)
+        if (clock_settime(CLOCK_REALTIME, &ts) == 0) {
             clock_steps++;
+            clock_diff_ms = 0;         /* report what is left, not what was fixed */
+        }
         logv("clock: set to host time (was %lld ms off)\n", (long long)diff);
     } else if (ad >= (int64_t)slew_min_ms) {
         struct _clockperiod per;
@@ -1374,6 +1384,13 @@ static void publish_ip(void)
         break;
     }
     freeifaddrs(ifa);
+    if (!ip[0] && !ip_checked) {
+        /* no address yet (no network, or DHCP still asking): an address left from an
+         * earlier boot must not stay readable as if it were ours */
+        prop_set("/Houseguest/IP", NULL);
+        prop_set("/VirtualBox/GuestInfo/Net/0/V4/IP", NULL);
+    }
+    ip_checked = 1;
     if (ip[0] && strcmp(ip, cur_ip) != 0) {
         snprintf(cur_ip, sizeof(cur_ip), "%s", ip);
         prop_set("/Houseguest/IP", ip);
@@ -1386,7 +1403,8 @@ static void publish_ip(void)
 static void *sync_thread(void *arg)
 {
     for (;;) {
-        sleep(sync_sec ? sync_sec : 10);
+        /* until DHCP has answered, look for the address every 2 s */
+        sleep(!cur_ip[0] || strncmp(cur_ip, "169.254.", 8) == 0 ? 2 : (sync_sec ? sync_sec : 10));
         if (sync_sec)
             clock_sync(0);
         publish_ip();                  /* DHCP may answer after we start */
@@ -1424,11 +1442,11 @@ static int status_read(resmgr_context_t *ctp, io_read_t *msg, RESMGR_OCB_T *ocb)
     len = (size_t)snprintf(buf, sizeof(buf),
                            "houseguestd %s\nstatus %s\nmount %s\nhost VirtualBox %u.%u.%u\n"
                            "completions %s (irq %d)\nshares in use %s\naddress %s\n"
-                           "clock host-qnx %d ms (%s)\nworker pid %d, restarts %u, clients of a killed run disconnected %u\nstats %s\n",
+                           "clock host-qnx %d ms (%s)\nworker pid %d, restarts %u, clients of a killed run disconnected %u\nrun %s, %u commands run\nshare changes from the host %u\nstats %s\n",
                            HG_VERSION, cur_status, mountpoint, dev.host_major, dev.host_minor,
                            dev.host_build, dev.use_irq ? "by interrupt" : "by polling", dev.irq,
                            sh[0] ? sh : "-", cur_ip[0] ? cur_ip : "-", clock_diff_ms,
-                           sync_sec ? "kept on host time" : "not synced", (int)getpid(), restarts, old_clients, st);
+                           sync_sec ? "kept on host time" : "not synced", (int)getpid(), restarts, old_clients, run_disabled ? "off (-R)" : "on", runs_done, share_changes, st);
     if (len >= sizeof(buf))
         len = sizeof(buf) - 1;
     n = 0;
@@ -1442,6 +1460,295 @@ static int status_read(resmgr_context_t *ctp, io_read_t *msg, RESMGR_OCB_T *ocb)
     }
     _IO_SET_READ_NBYTES(ctp, n);
     return _RESMGR_NPARTS(0);
+}
+
+/* ------------------------------------------------------------------ */
+/* share changes: the host tells us when shares are added or removed   */
+
+
+/* drop cached shares whose root is gone (a share removed on the host stays a
+ * dead placeholder while we keep it mapped): the next use maps the name again */
+static void shares_refresh(void)
+{
+    sf_ctx_t *c = ctx_get();
+    sf_createparms_t cp;
+    unsigned i;
+
+    if (c == NULL)
+        return;
+    pthread_mutex_lock(&share_lock);
+    for (i = 0; i < nshares; ) {
+        if (lookup1(c, shares[i].root, "/", &cp) == ESTALE) {
+            logv("share %s: root %u removed on the host\n", shares[i].name, shares[i].root);
+            sf_unmap_folder(c, shares[i].root);
+            shares[i] = shares[--nshares];
+        } else {
+            i++;
+        }
+    }
+    pthread_mutex_unlock(&share_lock);
+    ctx_put(c);
+}
+
+/* SHFL function 22 (VirtualBox 6.0 and later) returns when the host's list of
+ * shares changes; the call waits on the host, so it has no time limit */
+static void *share_watch(void *arg)
+{
+    uint32_t version = 0, client = 0;
+
+    /* its own client, so this long wait never shares a client with ordinary calls */
+    if (sf_connect(&dev, &client) < 0)
+        return NULL;
+    for (;;) {
+        hg_parm_t p[1];
+        int32_t result = 0;
+        int rc;
+        memset(p, 0, sizeof(p));
+        p[0].type = HG_HGCM_PARM_32BIT;
+        p[0].v32 = version;
+        rc = hg_hgcm_call_to(&dev, client, SF_FN_WAIT_FOR_MAPPINGS_CHANGES, p, 1, &result, 0);
+        logv("share changes: %s / %s version %u -> %u\n", hg_rc_str(rc), hg_rc_str(result), version, p[0].v32);
+        if (p[0].v32 != version) {
+            /* the host answers a change with the new version (VirtualBox 7.2.22 sets the
+             * status -70 then, not VINF_SUCCESS: the version is what counts) */
+            if (version != 0) {
+                share_changes++;
+                shares_refresh();
+            }
+            version = p[0].v32;
+            continue;
+        }
+        if (rc < 0 || result < 0) {
+            if (rc == HG_VERR_NOT_SUPPORTED || result == HG_VERR_NOT_SUPPORTED)
+                return NULL;       /* older host: shares are checked when used (ESTALE) */
+            sleep(5);
+        }
+    }
+    return NULL;
+}
+
+/* ------------------------------------------------------------------ */
+/* run: commands from the host without a network (houseguest run)      */
+/*
+ * The host writes jobs/<id>.job into the share "hg-run" (line 1: the
+ * directory, the rest: a shell command) and sets /Houseguest/Run to <id>.
+ * A thread waits for that property with an HGCM notification (no polling),
+ * runs the command with /bin/sh in its own process group and writes its
+ * stdout and stderr to out/<id>.out and out/<id>.err in the same share,
+ * straight through HGCM (never through our own /host). The exit status goes
+ * to /Houseguest/RunDone as "<id> <status>". /Houseguest/Cancel <id> stops
+ * the job (SIGINT, then SIGKILL after 2 s). -R turns this off.
+ */
+#define RUN_SHARE "hg-run"
+
+static volatile int   run_busy;
+static volatile pid_t run_pgid;       /* process group of the running job, 0 if none */
+static char           run_id[32];
+
+static int run_read_job(sf_ctx_t *c, uint32_t root, const char *id, char *dir, size_t dlen,
+                        char *cmd, size_t clen)
+{
+    char path[96], *d, *nl;
+    sf_createparms_t cp;
+    uint32_t got = 8000;
+    int rc;
+
+    snprintf(path, sizeof(path), "/jobs/%s.job", id);
+    memset(&cp, 0, sizeof(cp));
+    rc = sf_create(c, root, path, SF_CF_ACT_OPEN_IF_EXISTS | SF_CF_ACT_FAIL_IF_NEW |
+                   SF_CF_ACCESS_READ | SF_CF_ACCESS_ATTR_READ, &cp);
+    if (rc < 0 || cp.handle == SF_HANDLE_NIL)
+        return -1;
+    rc = sf_read(c, root, cp.handle, 0, &got);
+    sf_close(c, root, cp.handle);
+    if (rc < 0)
+        return -1;
+    d = (char *)sf_data(c);
+    d[got] = '\0';
+    if ((nl = strchr(d, '\n')) == NULL)
+        return -1;
+    *nl = '\0';
+    snprintf(dir, dlen, "%s", d);
+    snprintf(cmd, clen, "%s", nl + 1);
+    while (cmd[0] && (cmd[strlen(cmd) - 1] == '\n' || cmd[strlen(cmd) - 1] == '\r'))
+        cmd[strlen(cmd) - 1] = '\0';
+    return cmd[0] ? 0 : -1;
+}
+
+static uint64_t run_open_out(sf_ctx_t *c, uint32_t root, const char *id, const char *ext)
+{
+    char path[96];
+    sf_createparms_t cp;
+    int rc;
+
+    snprintf(path, sizeof(path), "/out/%s.%s", id, ext);
+    memset(&cp, 0, sizeof(cp));
+    cp.info.mode = SF_TYPE_FILE | 0644;
+    rc = sf_create(c, root, path, SF_CF_ACT_CREATE_IF_NEW | SF_CF_ACT_OVERWRITE_IF_EXISTS |
+                   SF_CF_ACCESS_WRITE | SF_CF_ACCESS_ATTR_READWRITE, &cp);
+    return (rc < 0) ? SF_HANDLE_NIL : cp.handle;
+}
+
+static void *run_job(void *arg)
+{
+    static char line[8200];
+    char id[32], dir[1024], qdir[2100], cmd[7000], done[64];
+    sf_ctx_t *c = ctx_get();
+    uint32_t root = 0;
+    uint64_t hout = SF_HANDLE_NIL, herr = SF_HANDLE_NIL, off[2] = { 0, 0 };
+    int po[2] = { -1, -1 }, pe[2] = { -1, -1 }, status = 126, st, k, open_n;
+    size_t i, j;
+    pid_t pid = -1;
+    struct pollfd pf[2];
+    posix_spawn_file_actions_t fa;
+    posix_spawnattr_t at;
+    sigset_t none, dflt;
+    char *argv[] = { "sh", "-c", line, NULL };
+
+    snprintf(id, sizeof(id), "%s", run_id);
+    if (c == NULL || share_root(c, RUN_SHARE, &root) != 0 ||
+        run_read_job(c, root, id, dir, sizeof(dir), cmd, sizeof(cmd)) != 0) {
+        logv("run %s: no job\n", id);
+        goto out;
+    }
+    hout = run_open_out(c, root, id, "out");
+    herr = run_open_out(c, root, id, "err");
+    if (pipe(po) == -1 || pipe(pe) == -1)
+        goto out;
+    for (i = j = 0; dir[i] && j + 5 < sizeof(qdir); i++) {   /* quote the directory for sh */
+        if (dir[i] == '\'') { memcpy(qdir + j, "'\\''", 4); j += 4; }
+        else qdir[j++] = dir[i];
+    }
+    qdir[j] = '\0';
+    snprintf(line, sizeof(line), "cd '%s' && %s", qdir[0] ? qdir : "/", cmd);
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
+    posix_spawn_file_actions_adddup2(&fa, po[1], 1);
+    posix_spawn_file_actions_adddup2(&fa, pe[1], 2);
+    posix_spawn_file_actions_addclose(&fa, po[0]);
+    posix_spawn_file_actions_addclose(&fa, pe[0]);
+    posix_spawnattr_init(&at);
+    sigemptyset(&none);
+    sigemptyset(&dflt);
+    sigaddset(&dflt, SIGINT);
+    sigaddset(&dflt, SIGTERM);
+    sigaddset(&dflt, SIGHUP);
+    sigaddset(&dflt, SIGPIPE);
+    posix_spawnattr_setpgroup(&at, 0);              /* own group: Cancel stops the whole job */
+    posix_spawnattr_setsigmask(&at, &none);
+    posix_spawnattr_setsigdefault(&at, &dflt);
+    posix_spawnattr_setflags(&at, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF);
+    k = posix_spawn(&pid, "/bin/sh", &fa, &at, argv, environ);
+    posix_spawn_file_actions_destroy(&fa);
+    posix_spawnattr_destroy(&at);
+    close(po[1]);
+    close(pe[1]);
+    po[1] = pe[1] = -1;
+    if (k != 0) {
+        uint32_t n = (uint32_t)snprintf((char *)sf_data(c), 256, "houseguestd: cannot start /bin/sh: %s\n", strerror(k));
+        if (herr != SF_HANDLE_NIL)
+            sf_write(c, root, herr, 0, &n);
+        status = 127;
+        goto out;
+    }
+    run_pgid = pid;
+    logv("run %s: pid %d: %s\n", id, (int)pid, line);
+    pf[0].fd = po[0];
+    pf[1].fd = pe[0];
+    pf[0].events = pf[1].events = POLLIN;
+    open_n = 2;
+    while (open_n > 0) {
+        if (poll(pf, 2, -1) < 0) {
+            if (errno == EINTR)
+                continue;
+            break;
+        }
+        for (k = 0; k < 2; k++) {
+            ssize_t r;
+            uint32_t n;
+            uint64_t h = k ? herr : hout;
+            if (pf[k].fd < 0 || !(pf[k].revents & (POLLIN | POLLHUP | POLLERR)))
+                continue;
+            r = read(pf[k].fd, sf_data(c), 65536);
+            if (r <= 0) {
+                close(pf[k].fd);
+                pf[k].fd = -1;
+                open_n--;
+                continue;
+            }
+            n = (uint32_t)r;
+            if (h != SF_HANDLE_NIL && sf_write(c, root, h, off[k], &n) >= 0)
+                off[k] += n;
+        }
+    }
+    if (waitpid(pid, &st, 0) == pid)
+        status = WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
+out:
+    run_pgid = 0;
+    for (k = 0; k < 2; k++) {
+        if (po[k] >= 0) close(po[k]);
+        if (pe[k] >= 0) close(pe[k]);
+    }
+    if (c) {
+        if (hout != SF_HANDLE_NIL) sf_close(c, root, hout);
+        if (herr != SF_HANDLE_NIL) sf_close(c, root, herr);
+        ctx_put(c);
+    }
+    snprintf(done, sizeof(done), "%s %d", id, status);
+    runs_done++;
+    prop_set("/Houseguest/RunDone", done);
+    run_busy = 0;
+    return NULL;
+}
+
+static void *run_killer(void *arg)
+{
+    pid_t g = (pid_t)(intptr_t)arg;
+    sleep(2);
+    if (run_pgid == g)
+        kill(-g, SIGKILL);
+    return NULL;
+}
+
+/* waits for /Houseguest/Run and /Houseguest/Cancel; its own HGCM client and buffer */
+static void *run_watch(void *arg)
+{
+    gp_ctx_t w;
+    uint64_t ts = 0;
+    char v[64], last[64] = "";
+    pthread_attr_t pa;
+
+    if (gp_open(&w, &dev) < 0)
+        return NULL;
+    if (gp_get(&w, "/Houseguest/Run", v, sizeof(v), NULL) >= 0)
+        snprintf(last, sizeof(last), "%s", v);     /* left from before: not a new job */
+    pthread_attr_init(&pa);
+    pthread_attr_setdetachstate(&pa, PTHREAD_CREATE_DETACHED);
+    prop_set("/Houseguest/RunReady", "1");
+    for (;;) {
+        int rc = gp_wait(&w, "/Houseguest/Run|/Houseguest/Cancel", &ts);
+        if (rc < 0) {
+            sleep(1);
+            continue;
+        }
+        if (run_pgid && gp_get(&w, "/Houseguest/Cancel", v, sizeof(v), NULL) >= 0 && strcmp(v, run_id) == 0) {
+            pthread_t t;
+            pid_t g = run_pgid;
+            kill(-g, SIGINT);
+            pthread_create(&t, &pa, run_killer, (void *)(intptr_t)g);
+            logv("run %s: cancelled\n", run_id);
+        }
+        if (gp_get(&w, "/Houseguest/Run", v, sizeof(v), NULL) >= 0 && v[0] && strcmp(v, last) != 0 &&
+            strlen(v) < sizeof(run_id) && !run_busy) {
+            pthread_t t;
+            snprintf(last, sizeof(last), "%s", v);
+            snprintf(run_id, sizeof(run_id), "%s", v);
+            run_busy = 1;
+            if (pthread_create(&t, &pa, run_job, NULL) != 0)
+                run_busy = 0;
+        }
+    }
+    return NULL;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1542,9 +1849,10 @@ int main(int argc, char **argv)
     sigset_t ss;
     int foreground = 0, opt, rc, id, sid, sig;
 
-    while ((opt = getopt(argc, argv, "dvSt:n:s:m:")) != -1) {
+    while ((opt = getopt(argc, argv, "dvSRt:n:s:m:")) != -1) {
         switch (opt) {
         case 'S': no_supervisor = 1; break;
+        case 'R': run_disabled = 1; break;
         case 'd': foreground = 1; break;
         case 'v': verbose = 1; foreground = 1; break;
         case 't': sync_sec = (unsigned)strtoul(optarg, NULL, 10); break;
@@ -1552,7 +1860,7 @@ int main(int argc, char **argv)
         case 's': step_ms = (unsigned)strtoul(optarg, NULL, 10); break;
         case 'm': mountpoint = optarg; break;
         default:
-            fprintf(stderr, "usage: houseguestd [-d] [-v] [-S] [-t sec] [-n ms] [-s ms] [-m /host]\n");
+            fprintf(stderr, "usage: houseguestd [-d] [-v] [-S] [-R] [-t sec] [-n ms] [-s ms] [-m /host]\n");
             return 2;
         }
     }
@@ -1712,6 +2020,19 @@ int main(int argc, char **argv)
         publish_ip();
         if (pthread_create(&t, NULL, sync_thread, NULL) == 0)
             pthread_setname_np(t, "houseguest-sync");
+    }
+    {
+        pthread_t t;
+        if (pthread_create(&t, NULL, share_watch, NULL) == 0)
+            pthread_setname_np(t, "houseguest-shares");
+    }
+    if (!run_disabled) {
+        pthread_t t;
+        const char *p = getenv("PATH");
+        if (p == NULL || strstr(p, "/system/bin") == NULL)   /* for the commands of houseguest run */
+            setenv("PATH", "/proc/boot:/system/xbin:/system/bin:/usr/bin:/bin", 1);
+        if (pthread_create(&t, NULL, run_watch, NULL) == 0)
+            pthread_setname_np(t, "houseguest-run");
     }
     set_status("ready");
     {

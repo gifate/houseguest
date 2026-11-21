@@ -251,6 +251,9 @@ int hg_hgcm_disconnect(hg_dev_t *dev, uint32_t client_id);
 /* returns VMMDev rc (<0 error); *result gets the service result */
 int hg_hgcm_call(hg_dev_t *dev, uint32_t client_id, uint32_t fn,
                  hg_parm_t *p, unsigned n, int32_t *result);
+/* the same with its own time limit; 0 = wait as long as the host takes (notifications) */
+int hg_hgcm_call_to(hg_dev_t *dev, uint32_t client_id, uint32_t fn,
+                    hg_parm_t *p, unsigned n, int32_t *result, unsigned timeout_ms);
 
 /* completion by interrupt: start a thread that services the VMMDev IRQ */
 int hg_irq_start(hg_dev_t *dev);

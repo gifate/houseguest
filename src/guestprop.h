@@ -29,5 +29,9 @@ int  gp_set(gp_ctx_t *g, const char *name, const char *value);   /* value NULL =
 /* with flags, e.g. "TRANSRESET": the host deletes the property when the VM resets or powers off */
 int  gp_set_flags(gp_ctx_t *g, const char *name, const char *value, const char *flags);
 int  gp_get(gp_ctx_t *g, const char *name, char *value, size_t len, uint64_t *ts_ns);
+/* Wait on the host (as long as it takes) until a property matching patterns ("|" separated,
+ * * wildcards) changes after *ts_ns; *ts_ns becomes the change's time stamp. Use its own context:
+ * the call holds the context's buffer and HGCM client until it returns. */
+int  gp_wait(gp_ctx_t *g, const char *patterns, uint64_t *ts_ns);
 
 #endif

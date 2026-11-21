@@ -7,8 +7,9 @@
 #                                              folders QNX sees as /host/<name> (kept in the settings)
 #   houseguest up                              start the VM (no window), share the folders, wait for
 #                                              houseguestd, check that QNX sees every folder
-#   houseguest run [--] <command...>           run a command on QNX; inside a shared folder it runs in
-#                                              the same place under /host; returns its exit status
+#   houseguest run [--ssh] [--] <command...>   run a command on QNX; inside a shared folder it runs in
+#                                              the same place under /host; returns its exit status.
+#                                              No network needed (--ssh: use ssh instead)
 #   houseguest sh [command]                    a shell on QNX (ssh)
 #   houseguest status [--json]                 VM, houseguestd, shares, address, QNX version, clock
 #   houseguest doctor                          check VirtualBox, the VM, its network, the SDP, the key
@@ -53,7 +54,7 @@ function ConvertTo-ShQuote([string]$s) { return "'" + ($s -replace "'", "'\''") 
 # wait until houseguestd says ready (the property dies with every VM reset, so an old value cannot fool us)
 function Wait-Ready([int]$seconds) {
     for ($i = 0; $i -lt $seconds; $i++) {
-        if ((Get-Prop "/Houseguest/Ready") -eq "1" -and (Get-HgIp)) { return $true }
+        if ((Get-Prop "/Houseguest/Ready") -eq "1") { return $true }   # no address needed (no network is fine)
         Start-Sleep -Seconds 1
     }
     return $false
@@ -61,8 +62,7 @@ function Wait-Ready([int]$seconds) {
 
 # the property can be left over (houseguestd killed): ask QNX itself
 function Test-Answers([string]$path) {
-    $a = Get-SshArgs (Get-Ip)
-    $out = @(& ssh.exe @a "ls $(ConvertTo-ShQuote $path) > /dev/null && echo houseguest-ok" 2>$null)
+    $out = @(Invoke-QnxQuiet "ls $(ConvertTo-ShQuote $path) > /dev/null && echo houseguest-ok")
     return [bool]($out -contains 'houseguest-ok')
 }
 
@@ -73,6 +73,7 @@ function Wait-Answers([string]$path, [int]$seconds) {
 }
 
 function Get-Shares { Get-HgShares }
+function Test-RealIp { $ip = Get-HgIp; return [bool]($ip -and -not ($ip -like '169.254.*')) }
 
 # share a folder with the running VM for this run (houseguestd picks it up without a restart)
 function Add-LiveShare([string]$name, [string]$path, [bool]$ro) {
@@ -99,12 +100,87 @@ function Get-QnxPath([string]$winPath) {
 }
 
 function Get-ClockDiff {
-    $a = Get-SshArgs (Get-Ip)
-    $o = (@(& ssh.exe @a "grep '^clock ' /dev/houseguest" 2>$null) -join ' ')
+    $o = (@(Invoke-QnxQuiet "grep '^clock ' /dev/houseguest") -join ' ')
     if ($o -match 'clock host-qnx (-?\d+) ms') { return [int]$Matches[1] }
     return $null
 }
 
+# --- run without a network: jobs and output go through the share "hg-run" (%USERPROFILE%\.houseguest\run)
+$RunDir = Join-Path $HgHome "run"
+function Add-RunShare {
+    New-Item -ItemType Directory -Force (Join-Path $RunDir "jobs"), (Join-Path $RunDir "out") | Out-Null
+    Add-LiveShare "hg-run" $RunDir $false
+}
+# copy what was added to $file since $pos to $stream; returns the new position
+function Copy-NewBytes([string]$file, [long]$pos, $stream) {
+    if (-not (Test-Path -LiteralPath $file)) { return $pos }
+    try {
+        $fs = New-Object IO.FileStream($file, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]'ReadWrite, Delete')
+        try {
+            if ($fs.Length -gt $pos) {
+                $fs.Position = $pos
+                $buf = New-Object byte[] ($fs.Length - $pos)
+                $n = $fs.Read($buf, 0, $buf.Length)
+                $stream.Write($buf, 0, $n); $stream.Flush()
+                $pos += $n
+            }
+        } finally { $fs.Close() }
+    } catch { }
+    return $pos
+}
+function Invoke-RunNoNet([string]$where, [string]$cmdline) {
+    Add-RunShare
+    $id = [guid]::NewGuid().ToString("N").Substring(0, 12)
+    $job = Join-Path $RunDir "jobs\$id.job"
+    $outF = Join-Path $RunDir "out\$id.out"; $errF = Join-Path $RunDir "out\$id.err"
+    [IO.File]::WriteAllText($job, "$where`n$cmdline`n", (New-Object Text.UTF8Encoding($false)))
+    $so = [Console]::OpenStandardOutput(); $se = [Console]::OpenStandardError()
+    $po = 0; $pe = 0; $code = $null; $sw = [Diagnostics.Stopwatch]::StartNew()
+    & $vb guestproperty set $Vm /Houseguest/Run $id --flags TRANSRESET | Out-Null
+    try {
+        while ($true) {
+            $po = Copy-NewBytes $outF $po $so
+            $pe = Copy-NewBytes $errF $pe $se
+            if ($code -ne $null) { break }
+            $d = Get-Prop "/Houseguest/RunDone"
+            if ($d -and $d.StartsWith("$id ")) { $code = [int]$d.Substring($id.Length + 1); continue }   # one more copy
+            if ($sw.Elapsed.TotalSeconds -gt 15 -and -not (Test-Path -LiteralPath $outF)) {
+                $code = 125; [Console]::Error.WriteLine("houseguest: houseguestd did not take the job (houseguest restart, or houseguest run --ssh)"); break
+            }
+            Start-Sleep -Milliseconds 100
+        }
+    } finally {
+        if ($code -eq $null) { & $vb guestproperty set $Vm /Houseguest/Cancel $id --flags TRANSRESET; $code = 130 }   # Ctrl+C
+        Remove-Item -LiteralPath $job, $outF, $errF -Force -ErrorAction SilentlyContinue
+    }
+    return $code
+}
+# the same, quietly: returns the exit status and the output lines (for checks inside houseguest)
+function Invoke-RunCapture([string]$where, [string]$cmdline, [int]$seconds = 20) {
+    Add-RunShare
+    $id = [guid]::NewGuid().ToString("N").Substring(0, 12)
+    $job = Join-Path $RunDir "jobs\$id.job"
+    $outF = Join-Path $RunDir "out\$id.out"; $errF = Join-Path $RunDir "out\$id.err"
+    [IO.File]::WriteAllText($job, "$where`n$cmdline`n", (New-Object Text.UTF8Encoding($false)))
+    & $vb guestproperty set $Vm /Houseguest/Run $id --flags TRANSRESET | Out-Null
+    $code = $null; $sw = [Diagnostics.Stopwatch]::StartNew()
+    while ($code -eq $null -and $sw.Elapsed.TotalSeconds -lt $seconds) {
+        $d = Get-Prop "/Houseguest/RunDone"
+        if ($d -and $d.StartsWith("$id ")) { $code = [int]$d.Substring($id.Length + 1) } else { Start-Sleep -Milliseconds 100 }
+    }
+    $out = @()
+    if (Test-Path -LiteralPath $outF) { $out = @(([IO.File]::ReadAllText($outF) -replace "`r", "") -split "`n" | Where-Object { $_ -ne "" }) }
+    Remove-Item -LiteralPath $job, $outF, $errF -Force -ErrorAction SilentlyContinue
+    return [pscustomobject]@{ Code = $code; Out = $out }
+}
+# commands for houseguest's own checks: through the share when houseguestd offers it, else ssh
+function Invoke-QnxQuiet([string]$cmdline) {
+    if ((Get-Prop "/Houseguest/RunReady") -eq "1") { return (Invoke-RunCapture "/" $cmdline).Out }
+    $ip = Get-HgIp
+    if (-not $ip -or -not (Test-Path $HgKey)) { return @() }
+    $a = Get-SshArgs $ip
+    return @(& ssh.exe @a $cmdline 2>$null)
+}
 function Test-OddPath([string]$p) { return ($p -match ' ') -or ($p -match '[^\x00-\x7F]') }
 
 function Find-Sdp {
@@ -214,11 +290,14 @@ switch ($cmd) {
         $state = Get-VmState
         if (-not $state) { Stop-Houseguest "VirtualBox has no VM named '$Vm' (set HOUSEGUEST_VM or run houseguest setup)" }
         if ($state -ne "running") {
+            # a ready flag or address saved from the last run would fool the wait below
+            foreach ($n in "/Houseguest/Ready", "/Houseguest/IP", "/VirtualBox/GuestInfo/Net/0/V4/IP") { & $vb guestproperty unset $Vm $n 2>$null | Out-Null }
             Write-Output "starting $Vm (no window)"
             & $vb startvm $Vm --type headless | Out-Null
             if ($LASTEXITCODE -ne 0) { Stop-Houseguest "could not start $Vm" }
         }
         foreach ($s in @($HgSettings.shares)) { Add-LiveShare $s.name $s.path ([bool]$s.readonly) }
+        Add-RunShare
         if (-not (Wait-Ready 180)) { Stop-Houseguest "houseguestd did not report ready within 180 s (is it in the image? houseguest setup)" }
         $bad = 0
         foreach ($s in @($HgSettings.shares)) {
@@ -228,17 +307,28 @@ switch ($cmd) {
         $d = Get-ClockDiff
         if ($d -ne $null) { Write-Output ("clock: QNX is {0} with the host ({1} ms)" -f $(if ([math]::Abs($d) -lt 100) { "in step" } else { "being brought in step" }), $d) }
         if ($bad -gt 0) { Stop-Houseguest "houseguestd does not answer for every share (try: houseguest restart)" 2 }
-        Write-Output "ready: QNX at $(Get-HgIp)"
+        # with a cable connected, give DHCP a little time (houseguestd usually starts first)
+        $cable = @(& $vb showvminfo $Vm --machinereadable) -contains 'cableconnected1="on"'
+        for ($i = 0; $cable -and $i -lt 30 -and -not (Test-RealIp); $i++) { Start-Sleep -Seconds 1 }
+        $ip = Get-HgIp
+        Write-Output $(if ($ip) { "ready: QNX at $ip" } else { "ready: QNX has no network address (houseguest run works; houseguest sh needs the network)" })
         exit 0
     }
     "run" {
         $c = @($rest)
+        $viaSsh = $false
+        if ($c.Count -gt 0 -and $c[0] -eq "--ssh") { $viaSsh = $true; $c = @($c | Select-Object -Skip 1) }
         if ($c.Count -gt 0 -and $c[0] -eq "--") { $c = @($c | Select-Object -Skip 1) }
-        if ($c.Count -lt 1) { Stop-Houseguest "usage: houseguest run [--] <command...>" }
+        if ($c.Count -lt 1) { Stop-Houseguest "usage: houseguest run [--ssh] [--] <command...>" }
         $where = Get-QnxPath (Get-Location).ProviderPath
+        $words = (($c | ForEach-Object { $x = "$_"; if ($x -match '^[A-Za-z0-9_./=:,+-]+$') { $x } else { ConvertTo-ShQuote $x } }) -join ' ')
+        if (-not $viaSsh -and (Get-Prop "/Houseguest/RunReady") -eq "1") {
+            # no network needed: the job goes through a share and a guest property
+            exit (Invoke-RunNoNet $(if ($where) { $where } else { "/" }) "exec $words")
+        }
         $line = ""
         if ($where) { $line = "cd $(ConvertTo-ShQuote $where) && " }
-        $line += "exec " + (($c | ForEach-Object { $x = "$_"; if ($x -match '^[A-Za-z0-9_./=:,+-]+$') { $x } else { ConvertTo-ShQuote $x } }) -join ' ')
+        $line += "exec $words"
         $a = Get-SshArgs (Get-Ip)
         & ssh.exe @a $line
         exit $LASTEXITCODE
@@ -262,7 +352,7 @@ switch ($cmd) {
             $st.version = Get-Prop "/Houseguest/Version"
             $st.qnx = "$(Get-Prop '/VirtualBox/GuestInfo/OS/Product') $(Get-Prop '/VirtualBox/GuestInfo/OS/Release')".Trim()
             if ((Get-Prop "/Houseguest/Ready") -eq "1") { $st.houseguestd = "ready" }
-            if ($st.address) {
+            if ($st.houseguestd -eq "ready" -or $st.address) {
                 $st.answers = Test-Answers "/host"
                 if ($st.answers) { $st.houseguestd = "ready"; $st.clock_ms = Get-ClockDiff } elseif ($st.houseguestd -eq "ready") { $st.houseguestd = "does not answer" }
             }
@@ -322,9 +412,9 @@ switch ($cmd) {
     }
     "down" {
         if (-not (Test-Running)) { exit 0 }
-        & $vb controlvm $Vm acpipowerbutton 2>$null | Out-Null
-        for ($i = 0; $i -lt 30 -and (Test-Running); $i++) { Start-Sleep -Seconds 1 }
-        if (Test-Running) { & $vb controlvm $Vm poweroff | Out-Null }
+        # the QNX image does not answer the ACPI power button: write the disks out, then power off
+        $null = Invoke-QnxQuiet "sync; sync; echo synced"
+        & $vb controlvm $Vm poweroff 2>$null | Out-Null
         exit 0
     }
     "test" {
@@ -352,7 +442,7 @@ switch ($cmd) {
         exit 0
     }
     default {
-        Get-Content $PSCommandPath | Select-Object -Skip 3 -First 17 | ForEach-Object { $_ -replace '^# ?', '' }
+        Get-Content $PSCommandPath | Select-Object -Skip 3 -First 18 | ForEach-Object { $_ -replace '^# ?', '' }
         exit $(if ($cmd -eq "help") { 0 } else { 1 })
     }
 }

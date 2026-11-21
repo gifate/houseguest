@@ -312,17 +312,21 @@ int hg_report_guest_info(hg_dev_t *dev)
 /* HGCM                                                                */
 
 /* Wait for an HGCM request to complete. *lost = 1 means the host may still
- * write into the request later: the caller must not reuse its slot. */
-static int hgcm_wait(hg_dev_t *dev, volatile hg_hgcm_hdr_t *h, uint64_t pa, int *lost)
+ * write into the request later: the caller must not reuse its slot.
+ * timeout_ms 0: a long wait by design (a notification): no time limit, and it
+ * is not counted in the fallback-timer statistics. */
+static int hgcm_wait(hg_dev_t *dev, volatile hg_hgcm_hdr_t *h, uint64_t pa, int *lost, unsigned timeout_ms)
 {
     uint64_t deadline;
     unsigned delay_us = 5;
+    int forever = (timeout_ms == 0);
 
     if (h->hdr.rc != HG_VINF_HGCM_ASYNC_EXECUTE)
         return h->hdr.rc;
 
-    deadline = now_ms() + dev->timeout_ms;
-    dev->waits++;
+    deadline = forever ? UINT64_MAX : now_ms() + timeout_ms;
+    if (!forever)
+        dev->waits++;
     if (dev->use_irq) {
         pthread_mutex_lock(&dev->lock);
         while (!(h->flags & HG_HGCM_REQ_DONE)) {
@@ -331,6 +335,11 @@ static int hgcm_wait(hg_dev_t *dev, volatile hg_hgcm_hdr_t *h, uint64_t pa, int 
             if (t >= deadline)
                 break;
             clock_gettime(CLOCK_MONOTONIC, &ts);
+            if (forever) {
+                ts.tv_sec++;
+                pthread_cond_timedwait(&dev->cond, &dev->lock, &ts);
+                continue;
+            }
             ts.tv_nsec += 50 * 1000000L;
             if (ts.tv_nsec >= 1000000000L) {
                 ts.tv_sec++;
@@ -398,7 +407,7 @@ int hg_hgcm_connect(hg_dev_t *dev, const char *service, uint32_t *client_id)
     r->loc_type = HG_HGCM_LOC_LOCALHOST_EXISTING;
     strncpy(r->name, service, sizeof(r->name) - 1);
     req_kick(dev, pa);
-    rc = hgcm_wait(dev, &r->h, pa, &lost);
+    rc = hgcm_wait(dev, &r->h, pa, &lost, dev->timeout_ms);
     if (rc >= 0)
         rc = r->h.result;
     if (rc >= 0)
@@ -417,7 +426,7 @@ int hg_hgcm_disconnect(hg_dev_t *dev, uint32_t client_id)
     req_init(&r->h.hdr, HG_REQ_HGCM_DISCONNECT, sizeof(*r));
     r->client_id = client_id;
     req_kick(dev, pa);
-    rc = hgcm_wait(dev, &r->h, pa, &lost);
+    rc = hgcm_wait(dev, &r->h, pa, &lost, dev->timeout_ms);
     if (rc >= 0)
         rc = r->h.result;
     if (!lost)
@@ -427,6 +436,12 @@ int hg_hgcm_disconnect(hg_dev_t *dev, uint32_t client_id)
 
 int hg_hgcm_call(hg_dev_t *dev, uint32_t client_id, uint32_t fn,
                  hg_parm_t *p, unsigned n, int32_t *result)
+{
+    return hg_hgcm_call_to(dev, client_id, fn, p, n, result, dev->timeout_ms);
+}
+
+int hg_hgcm_call_to(hg_dev_t *dev, uint32_t client_id, uint32_t fn,
+                    hg_parm_t *p, unsigned n, int32_t *result, unsigned timeout_ms)
 {
     uint64_t pa;
     uint8_t *base = hg_slot_get(dev, &pa);
@@ -486,7 +501,7 @@ int hg_hgcm_call(hg_dev_t *dev, uint32_t client_id, uint32_t fn,
     c->parm_count = n;
 
     req_kick(dev, pa);
-    rc = hgcm_wait(dev, &c->h, pa, &lost);
+    rc = hgcm_wait(dev, &c->h, pa, &lost, timeout_ms);
     if (rc >= 0) {
         *result = c->h.result;
         for (i = 0; i < n; i++) {

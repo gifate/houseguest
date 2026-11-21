@@ -81,6 +81,31 @@ int gp_set_flags(gp_ctx_t *g, const char *name, const char *value, const char *f
     rc = hg_hgcm_call(g->dev, g->client, GP_FN_SET_PROP, p, 3, &result);
     return rc < 0 ? rc : result;
 }
+int gp_wait(gp_ctx_t *g, const char *patterns, uint64_t *ts_ns)
+{
+    hg_parm_t p[4];
+    char *b = g->buf.va;
+    size_t pl = strlen(patterns) + 1;
+    int32_t result = 0;
+    int rc;
+
+    if (pl > 1024)
+        return HG_VERR_INVALID_PARAMETER;
+    memcpy(b, patterns, pl);
+    pbuf(&p[0], g, 0, (uint32_t)pl, HG_HGCM_DIR_TO_HOST);
+    memset(&p[1], 0, sizeof(p[1]));
+    p[1].type = HG_HGCM_PARM_64BIT;
+    p[1].v64 = *ts_ns;
+    pbuf(&p[2], g, 1024, 4096, HG_HGCM_DIR_FROM_HOST);   /* name, value, flags of the change */
+    memset(&p[3], 0, sizeof(p[3]));
+    p[3].type = HG_HGCM_PARM_32BIT;
+    rc = hg_hgcm_call_to(g->dev, g->client, GP_FN_GET_NOTIFICATION, p, 4, &result, 0);
+    if (rc < 0)
+        return rc;
+    if (result >= 0)
+        *ts_ns = p[1].v64;
+    return result;
+}
 int gp_get(gp_ctx_t *g, const char *name, char *value, size_t len, uint64_t *ts_ns)
 {
     hg_parm_t p[4];

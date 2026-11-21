@@ -1,224 +1,115 @@
 # Houseguest
 
-Shared folders and guest services for QNX 8.0 on VirtualBox.
-
-Houseguest lets a QNX 8.0 virtual machine running in VirtualBox on Windows read and write Windows folders
-directly. Save a file on Windows and it is there under `/host` on QNX; build a program on Windows and run
-it on QNX without copying it. Houseguest also keeps the QNX clock on the host's time and tells Windows the
-VM's IP address and when it is ready.
-
-It has two halves:
-
-- **houseguestd**, a QNX program that drives VirtualBox's virtual device for guests (the VMMDev, PCI
-  `80EE:CAFE`) and serves the host's shared folders as a QNX resource manager under `/host/<share>/`.
-- **houseguest**, a Windows command (PowerShell 5.1, nothing to install) that starts the VM, shares a
-  folder, waits for houseguestd and runs programs on QNX.
+Shared folders, clock sync and a run command that needs no network, for QNX 8.0 guests on VirtualBox.
+Save a file on Windows and QNX sees it under `/host`; build on Windows and run it on QNX without copying.
 
 ```
 C:\work\hello> houseguest up
-ready: QNX at 192.168.56.103 sees C:\work\hello as /host/hello
-C:\work\hello> houseguest run .\hello
-Hello from QNX!
+C:\work -> /host/work
+clock: QNX is in step with the host
+ready: QNX at 192.168.56.103
+C:\work\hello> houseguest run ./hello
+Hello from QNX 8.0.0 on x86pc
 ```
 
-## Why
+## For judges
 
-`mkqnximage` makes VirtualBox VMs for QNX 8.0, but the only ways to move files in and out are scp and
-sftp, so every change means build, copy, run. VirtualBox offers shared folders, a host clock and guest
-properties through its Guest Additions, which exist for Windows, Linux and a few others, not for QNX.
-Houseguest plays that role for QNX: the copy step disappears.
-
-## Requirements
-
-- Windows 10 or 11 with Windows PowerShell 5.1 and the OpenSSH client (both built in)
-- VirtualBox 7 (tested with 7.2.22)
-- QNX Software Development Platform 8.0 for x86_64 targets (tested with the 8.0.6 update): `qcc`,
-  `mkqnximage`
-- A QNX 8.0 x86_64 VM made with `mkqnximage --type=vbox` (tested with 1 GB of RAM and 2 CPUs)
+1. Watch the video (link on the Devpost page).
+2. Read the test logs in `tests/results/` (every check prints one PASS or FAIL line).
+3. Run it: Windows 11 with VirtualBox 7 and the QNX SDP 8.0.
 
 ## Quick start
 
-1. **Build.** In a Command Prompt, in the repository folder, after running your SDP's
-   `qnxsdp-env.bat` (or `set QNX_SDP=<your SDP folder>`, which build.cmd then uses):
-
-   ```
-   .\build.cmd
-   ```
-
-   This makes `out\houseguestd`, `out\hgprobe` (diagnostics) and the test tools `out\hgtest` and
-   `out\hgrace`. Two `-Wformat-truncation` warnings in `tests\hgtest.c` are harmless.
-
-2. **Make a VM** (skip if you have one). Houseguest uses ssh with a key for `houseguest run`:
-
-   ```
-   ssh-keygen -t ed25519
-   mkdir C:\qnxvm
-   cd C:\qnxvm
-   set PATH=C:\Program Files\Oracle\VirtualBox;%PATH%
-   mkqnximage --type=vbox --ssh-ident=%USERPROFILE%\.ssh\id_ed25519.pub --run=-h
-   ```
-
-3. **Put houseguestd into the image** and rebuild its system partition. houseguestd then starts at every boot.
-   The rebuild also recreates the data partition, so anything you put in `/data` is gone.
-
-   ```
-   host\houseguest.cmd image C:\qnxvm
-   cd C:\qnxvm
-   mkqnximage --build=s --run=-h
-   ```
-
-4. **Use it.** Put `tools` on your PATH (or call `host\houseguest.cmd`). If your key is not
-   `%USERPROFILE%\.ssh\id_ed25519` or the VM is not called `qnxvm`, set `HOUSEGUEST_KEY` / `HOUSEGUEST_VM`
-   (Command Prompt: `set HOUSEGUEST_KEY=C:\keys\qnx_ed25519`; PowerShell:
-   `$env:HOUSEGUEST_KEY = "C:\keys\qnx_ed25519"`). Build your program on Windows with `qcc` in the folder
-   you share, then run it on QNX:
-
-   ```
-   cd C:\work\hello
-   qcc -Vgcc_ntox86_64 -o hello hello.c
-   houseguest up
-   houseguest run .\hello arg1 arg2
-   houseguest status
-   ```
-
-## The houseguest command
-
-| Command | What it does |
-|---|---|
-| `houseguest up [folder] [-Name share]` | Starts the VM if needed (no window), shares the folder (default: the current one) for this run of the VM, waits until houseguestd says ready, then checks once that QNX really sees `/host/<share>` |
-| `houseguest run <file> [args...]` | Runs a program that sits in a shared folder, on QNX, from that folder; returns its exit status |
-| `houseguest sh "<command>"` | Runs a shell command on QNX |
-| `houseguest status` | houseguestd's state; exit status 0 only if houseguestd answers |
-| `houseguest share <folder> [-Name share] [-ReadOnly]` / `houseguest unshare <share>` | Shares or unshares a folder while the VM runs; houseguestd picks the change up by itself |
-| `houseguest restart` | Restarts houseguestd on QNX |
-| `houseguest image <mkqnximage dir>` | Adds houseguestd to a mkqnximage VirtualBox image (then `mkqnximage --build=s`) |
-| `houseguest down` | Shuts the VM down |
-
-Settings (environment variables): `HOUSEGUEST_VM` (VM name, default `qnxvm`), `HOUSEGUEST_KEY` (ssh private
-key, default `%USERPROFILE%\.ssh\id_ed25519`), `HOUSEGUEST_USER` (default `root`), `HOUSEGUEST_IP` (only needed
-before houseguestd has ever run), `HOUSEGUEST_SSH_OPTS`. The VM's address comes from houseguestd itself, not from
-an address scan.
-
-## On QNX
+You need a QNX 8.0 x86_64 VM made with `mkqnximage --type=vbox --ssh-ident=<your .pub>` (see
+[docs/SETUP.md](docs/SETUP.md) if you do not have one) and a Command Prompt where the SDP's
+`qnxsdp-env.bat` ran (or `set QNX_SDP=<SDP folder>`). Keep the repository in a path without spaces.
 
 ```
-houseguestd [-d] [-v] [-t sec] [-m /host]
+git clone https://github.com/gifate/houseguest C:\qnx\houseguest
+set PATH=C:\qnx\houseguest\host;%PATH%
+houseguest setup C:\qnxvm
+houseguest share add work C:\work
+houseguest up
+cd C:\work\hello
+qcc -Vgcc_ntox86_64 -o hello hello.c
+houseguest run ./hello
 ```
 
-Without options houseguestd prints one "ready" line and becomes a daemon. `-d` keeps it in the foreground,
-`-v` logs every request, `-t` sets the seconds between clock and address checks (0 leaves the clock
-alone), `-m` changes the mount point.
+`setup` builds `houseguestd` with `qcc`, adds it to the VM image with mkqnximage snippets and rebuilds the
+image's system partition (this empties `/data` in the VM; it asks first). `houseguest doctor` checks
+VirtualBox, the VM and its network, the SDP and the ssh key, and says how to fix each problem.
 
-- `/host/<share>/...` — the shared folders: read, write, create, mkdir, rm (also `rm -r`), rename,
-  truncate, times, `df`, and running programs straight from the share
-- `cat /dev/houseguest` — status: host version, interrupts, shares in use, address, clock difference
-- Guest properties, readable on Windows with `VBoxManage guestproperty enumerate qnxvm --patterns "/Houseguest/*"`:
-  `/Houseguest/Status` (`ready` / `stopped`), `/Houseguest/Version`, `/Houseguest/IP`, `/Houseguest/Stats`
-  (counters, refreshed on `slay -s SIGHUP houseguestd`)
-- Clock: a difference of 2 s or more (100 ms at start) is set at once; smaller ones are slewed with
-  `ClockAdjust()`, so time never jumps backwards in normal running
+## What you get
+
+- `/host/<share>/` on QNX: read, write, create, rename, delete, `rm -r`, `df`, and run programs in place.
+- `houseguest run`: runs a command on QNX from the matching folder, with its output and exit status.
+  It needs no network: the job goes through a guest property and a small share.
+- The QNX clock follows the host clock (slewed with `ClockAdjust`, set at once after a jump).
+- Windows sees the VM's state: `houseguest status`, and the guest properties `/Houseguest/*`.
+- `houseguestd` restarts itself if killed; `houseguest doctor` names what is missing.
 
 ## How it works
 
 ```
- Windows                              |  QNX 8.0 (VirtualBox VM)
-                                      |
- houseguest.cmd --- ssh ---------------->|  your program in /host/<share>
-      |                               |        |  open/read/write/readdir (messages)
- VBoxManage (shares, properties)      |  houseguestd: resource manager on /host  (iofunc, thread pool)
-      |                               |        |  HGCM calls: shared folders, guest properties
- VirtualBox VMMDev  <---- I/O port: request (physical address) --|
- (PCI 80EE:CAFE)    ----- interrupt -> pulse -> wake waiters --->|  houseguestd IRQ thread
+ Windows                               |  QNX 8.0 (VirtualBox VM)
+ houseguest.cmd --- VBoxManage -------->|  guest properties  <-- notifications --+
+       |   (shares, /Houseguest/Run)    |                                       |
+ VirtualBox VMMDev (PCI 80EE:CAFE) <-- I/O port: request address --- houseguestd (resource manager /host)
+       ---- interrupt -> pulse -> thread wakes the waiting request ---->  ^ open/read/write from programs
 ```
 
-houseguestd finds the VMMDev with `libpci` and attaches to it as owner, gets I/O privilege with
-`ThreadCtl(_NTO_TCTL_IO_LEVEL)`, and submits requests by writing their physical address to the device's I/O
-port. Requests and buffers live in physically contiguous memory below 4 GB (typed memory
-`/memory/below4G/ram/sysram`, `mem_offset64()`); data goes to the host as lists of physical pages, up to
-512 KB per call. Completions arrive by interrupt: `InterruptAttachEvent()` turns the device's interrupt
-into a pulse, a thread acknowledges the device and wakes the waiting request; a 50 ms timer is only a
-fallback, and a request the host never finishes is cancelled after 30 s.
+`houseguestd` is an ordinary QNX process. It owns the VirtualBox guest device through `libpci`, writes
+the physical address of each request (kept below 4 GB) to the device's I/O port, and gets completions as
+interrupt pulses. On top it speaks HGCM, the host-guest call protocol, to two host services: shared
+folders (served as a resource manager on `/host`) and guest properties (state, address, and the jobs of
+`houseguest run`). Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-The file system is a QNX resource manager (`resmgr_attach()` on `/host`, a `dispatch` thread pool, the
-`iofunc` layer). Directories are listed in one go and copied into the reply before the handler returns,
-because each thread's DMA buffer is reused at once. The host keeps no directory open between reads
-(Windows cannot remove an open directory). Programs run from the share: QNX opens them for execute and
-maps them, so houseguestd gives the memory manager's own open a lazy host handle; Windows can still replace
-or delete a program after it ran.
+## Evidence of QNX use
 
-| File | QNX parts it uses |
-|---|---|
-| `src/vmmdev.c` | `libpci` (`pci_device_find`, `pci_device_attach` as owner, `pci_device_read_ba`), `ThreadCtl(_NTO_TCTL_IO_LEVEL)`, `mmap_device_io`, `out32`, `posix_typed_mem_open`, `mem_offset64`, `InterruptAttachEvent`, `MsgReceivePulse`, `InterruptUnmask` |
-| `src/houseguestd.c` | `resmgr_attach`, `dispatch_create_channel`, `thread_pool_create`, `iofunc_*` (OCBs, attributes, `iofunc_ocb_calloc` hook for mmap), `resmgr_msgwrite`/`resmgr_msgget`, `MsgInfo` (`_NTO_MI_UNBLOCK_REQ` to stop long reads on Ctrl+C), `_IO_XTYPE_READDIR`, `DCMD_FSYS_STATVFS`, `ClockAdjust`, `ClockPeriod`, `procmgr_daemon`, `sigwait` |
-| `src/shfl.c`, `src/guestprop.c` | HGCM services `VBoxSharedFolders` and `VBoxGuestPropSvc` |
-| `src/hgprobe.c` | diagnostics: `hgprobe info`, `time`, `shares`, `ls`, `prop-get`, `hgcm-timeout` |
-| `image/snippets/` | `mkqnximage` snippets: install houseguestd and start it at boot |
-| `host/houseguest.ps1` | the Windows command |
+| QNX API or tool | Where | What it does here |
+|---|---|---|
+| `pci_device_find`, `pci_device_attach`, `pci_device_read_ba`, `pci_device_read_irq` (libpci) | src/vmmdev.c | find the VMMDev (80ee:cafe) and become its owner |
+| `ThreadCtl(_NTO_TCTL_IO_LEVEL)`, `mmap_device_io`, `out32` | src/vmmdev.c | write request addresses to the I/O port |
+| `posix_typed_mem_open` (`/memory/below4G/ram/sysram`), `mem_offset64` | src/vmmdev.c | contiguous request memory below 4 GB |
+| `InterruptAttachEvent`, `MsgReceivePulse`, `InterruptUnmask` | src/vmmdev.c | host completions as interrupt pulses |
+| `resmgr_attach` (`_RESMGR_FLAG_DIR`), `iofunc_*`, `_IO_XTYPE_READDIR`, `DCMD_FSYS_STATVFS` | src/houseguestd.c | the `/host` file system |
+| `ClockAdjust`, `ClockPeriod`, `clock_settime` | src/houseguestd.c | keep the clock on host time |
+| `procmgr_daemon`, `fork`/`waitpid` supervisor, `posix_spawn` with process groups | src/houseguestd.c | daemon, restart after a crash, `houseguest run` jobs |
+| mkqnximage snippets | image/snippets/ | start with the VM image |
+| `qcc -Vgcc_ntox86_64` | build.cmd | build |
 
-## Behaviour to know
+Requests on `/host` run at the caller's priority (the receiving thread inherits it; seen with `pidin`).
 
-- Windows rules apply. A file open on either side cannot be deleted or renamed over until it is closed
-  ("Permission denied" on QNX). Names with `:` or `?` are refused (`Illegal byte sequence`); Windows drops
-  a trailing dot or space. There are no symbolic or hard links.
-- Permissions are not enforced: every file shows as `rwx` for everyone, and `chmod`/`chown` succeed
-  without changing anything (so `cp -p`, `tar` and `chmod +x` work). Any QNX user can read and write.
-- `fcntl()` locks work within one process only; shared writable `mmap()` of a host file is not
-  supported.
-- If houseguestd is killed with `kill -9`, files that QNX had open stay locked on Windows until the VM
-  restarts, and `/Houseguest/Status` still says `ready`; `houseguest status` and `houseguest up` ask QNX
-  directly, and `houseguest restart` brings `/host` back. `slay houseguestd` (SIGTERM) is clean.
-- A share removed while in use fails at once with `No such file or directory`; added back, it works
-  again without restarting houseguestd.
-- Tested with a 1 GB VM; VMs with more than 4 GB of RAM are untested.
+## Tested with, and limits
+
+Tested with Windows 11, VirtualBox 7.2.22, QNX SDP 8.0.6, x86_64 VMs with 1 GB and 5 GB of RAM. Other
+versions are untested. VirtualBox only: VMware uses a different guest protocol. Windows rules apply to
+names, open files and permissions. `/host` speed depends on Windows; keep it off deadline-critical paths.
+Details: [docs/LIMITS.md](docs/LIMITS.md).
+
+Related work: passerelle (QEMU, virtio 9P and virtiofs), qnx-hostshare (QEMU, read-only virtio-9p),
+qnxrun (QEMU, serial transfer), and MINIX 3's vbox and vbfs (2012, the same VirtualBox device driven from
+user space). Houseguest takes the VirtualBox route: the VMMDev and its shared-folder protocol.
 
 ## Tests
 
-The tests run from Windows against a running VM made as in the quick start, from the repository folder,
-with `QNX_SDP` and (if needed) `HOUSEGUEST_KEY` / `HOUSEGUEST_VM` set as above. First build and copy the
-programs to `/data/home/root` on QNX (`-NoStart`: do not start houseguestd from there; the tests start it
-themselves):
+`houseguest test` (or `tests\run_rw.ps1` and `tests\run_break.ps1`) runs on a real VM and writes logs to
+`tests\results\`: file data both ways from 0 bytes to 64 MB, names, 1,000 files, parallel writers,
+listings under load, Ctrl+C in a read, programs replaced on Windows, the run command, recovery after
+`kill -9`, shares removed and added, clock jumps, no network, VM resets. See [docs/TESTING.md](docs/TESTING.md).
 
-```
-powershell -ExecutionPolicy Bypass -File tools\dev-deploy.ps1 -NoStart
-powershell -ExecutionPolicy Bypass -File tests\run_rw.ps1      # about 1 minute, log in tests\last_rw.log
-powershell -ExecutionPolicy Bypass -File tests\run_break.ps1   # about 3 minutes, log in tests\last_break.log
-```
+## License and provenance
 
-The tests share folders under `tests\work\` with the VM as `hgtest`, `hgro` and `hgup` (until the VM
-stops), restart houseguestd, move the QNX clock, and `run_break.ps1` resets the VM 10 times. Every result
-is a PASS or FAIL line; a missing result, an unexpected line or a failing command counts as a failure. `run_rw.ps1` starts houseguestd the default way and checks: SHA-256 both ways for sizes 0 to
-64 MB and every size from 0 to 4097 bytes, single reads and writes around the 512 KB transfer size,
-offsets past 4 GB, append, truncate, pread/pwrite, rename, rmdir, `rm -r`, error numbers, names with
-spaces and Japanese, 1,000 files, 8 parallel writers, directory listings while 11 other threads use
-`/host`, Ctrl+C in the middle of a 256 MB read, running a program from the share and replacing it on
-Windows (also with the same size and time stamp), that the shell gets control back and SIGHUP does not
-stop the daemon, and that completions come by interrupt. `run_break.ps1` checks the `houseguest` command,
-SIGTERM, `kill -9`, a share removed and added back, clock jumps and slewing, an HGCM request that is
-cancelled, and VM resets.
+MIT (`LICENSE`). The shared-folder interface follows Linux headers Oracle published under MIT; see
+`THIRD-PARTY-NOTICES.md`. VMMDev.h and shflsvc.h are MIT, but they include headers under GPL-3.0 or
+CDDL-1.0, so this project defines the wire structures itself.
 
-## Repository
+## How this was built
 
-```
-src/        houseguestd, hgprobe and the VMMDev / HGCM / shared-folder layers (C, QNX 8.0)
-tools/      houseguest.cmd / houseguest.ps1 (Windows), common.ps1, dev-deploy.ps1
-image/      mkqnximage snippets
-tests/      hgtest.c, hgrace.c (QNX side), run_rw.ps1, run_break.ps1, qnx_rw.sh
-build.cmd   builds everything into out\ (QNX binaries are not kept in the repository)
-```
+Houseguest was written with an AI coding assistant (Anthropic's Claude) doing most of the typing. The
+author chose the problem and scope, made the design decisions, and decided how each part is proven on a
+real VM; a separate AI reviewed the work, and its findings were fixed and turned into tests.
 
-## How it was made
-
-Houseguest was written with an AI coding assistant (Anthropic's Claude) doing most of the typing, during
-the QNX Global Hackathon. The author chose the problem and the scope, decided the design questions and
-how each part is proven on a real VM, and reviewed the findings of a separate AI review. The tests above
-are how the result was checked.
-
-## License and trademarks
-
-MIT, see `LICENSE`. Two headers follow interfaces Oracle published under the MIT license; see
-`THIRD-PARTY-NOTICES.md`.
-
-Houseguest is an independent project, not affiliated with or endorsed by Oracle, Microsoft or BlackBerry.
-It works with Oracle VirtualBox. Oracle, Java, MySQL, and NetSuite are registered trademarks of Oracle
-and/or its affiliates. QNX is a trademark of BlackBerry Limited. Windows is a trademark of the Microsoft
-group of companies. Other names may be trademarks of their respective owners.
+Oracle and VirtualBox are trademarks or registered trademarks of Oracle and/or its affiliates. QNX is a
+trademark of BlackBerry Limited. Windows is a trademark of the Microsoft group of companies. Houseguest
+is an independent project. It is not affiliated with or endorsed by any of them.

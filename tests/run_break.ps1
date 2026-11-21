@@ -9,7 +9,7 @@ $ErrorActionPreference = "Stop"
 $env:HOUSEGUEST_HOME = Join-Path $PSScriptRoot "work\home"
 $root = Split-Path $PSScriptRoot -Parent
 $t = $Work
-$Expected = 33
+$Expected = 40
 $log = New-Object System.Collections.Generic.List[string]
 . (Join-Path $PSScriptRoot "lib.ps1")
 $gw = Join-Path $root "host\houseguest.cmd"
@@ -34,6 +34,22 @@ function Invoke-HgIn([string]$dir, [string[]]$a, [hashtable]$envs = @{}) {
     [pscustomobject]@{ Rc = $p.ExitCode; Out = $out; Err = $err; Text = (($out + $err) -join ' | ') }
 }
 function Invoke-Houseguest { Invoke-HgIn $Work $args }
+# run houseguest.cmd and note when each stdout line arrived (seconds from the start)
+function Invoke-HgTimed([string]$dir, [string[]]$a) {
+    $psi = New-Object Diagnostics.ProcessStartInfo
+    $psi.FileName = "cmd.exe"
+    $psi.Arguments = "/c `"`"$gw`" " + (($a | ForEach-Object { if ($_ -match '[\s"&|<>^;]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join ' ') + "`""
+    $psi.WorkingDirectory = $dir
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.StandardOutputEncoding = [Text.Encoding]::UTF8
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $p = [Diagnostics.Process]::Start($psi)
+    $lines = @()
+    while (($l = $p.StandardOutput.ReadLine()) -ne $null) { $lines += [pscustomobject]@{ T = $sw.Elapsed.TotalSeconds; Line = $l } }
+    $p.WaitForExit()
+    [pscustomobject]@{ Rc = $p.ExitCode; Lines = $lines; Total = $sw.Elapsed.TotalSeconds }
+}
 function Get-Prop([string]$name) { return Get-HgProp $name }
 # QNX clock minus host clock, in ms (hgprobe reads the host time through the VMMDev)
 function Get-ClockDiff {
@@ -85,6 +101,24 @@ try {
     [IO.File]::WriteAllText((Join-Path $Work "jp.txt"), "$jp`n", (New-Object Text.UTF8Encoding($false)))
     $r = Invoke-HgIn $Work @("run", "cat", "jp.txt")
     if ($r.Rc -eq 0 -and @($r.Out)[0] -eq $jp) { Add-Result "PASS houseguest run shows Japanese output unchanged" } else { Add-Result "FAIL Japanese output: '$(@($r.Out)[0])'" }
+    $r = Invoke-HgIn $Work @("run", "--ssh", "uname", "-s")
+    if ($r.Rc -eq 0 -and @($r.Out)[-1] -eq 'QNX') { Add-Result "PASS houseguest run --ssh still works over the network" } else { Add-Result "FAIL run --ssh: rc=$($r.Rc) $($r.Text)" }
+    $r = Invoke-HgTimed $Work @("run", "--", "sh", "-c", "echo first; sleep 3; echo second")
+    $first = @($r.Lines | Where-Object { $_.Line -eq 'first' })
+    if ($r.Rc -eq 0 -and $first.Count -eq 1 -and $first[0].T -lt ($r.Total - 2) -and @($r.Lines | Where-Object { $_.Line -eq 'second' }).Count -eq 1) {
+        Add-Result "PASS output reaches Windows while the command still runs (first line after $([math]::Round($first[0].T, 1)) s of $([math]::Round($r.Total, 1)) s)"
+    } else { Add-Result "FAIL streaming: rc=$($r.Rc) first at $(@($first)[0].T) of $($r.Total) s" }
+    # Ctrl+C on Windows sets /Houseguest/Cancel: the guest stops the job's process group (SIGINT -> 130)
+    $runDir = Join-Path $env:HOUSEGUEST_HOME "run"
+    $cid = "cancel" + [guid]::NewGuid().ToString("N").Substring(0, 6)
+    [IO.File]::WriteAllText((Join-Path $runDir "jobs\$cid.job"), "/`nsleep 30`n", (New-Object Text.UTF8Encoding($false)))
+    & $vb guestproperty set $HgVm /Houseguest/Run $cid --flags TRANSRESET
+    Start-Sleep -Seconds 2
+    & $vb guestproperty set $HgVm /Houseguest/Cancel $cid --flags TRANSRESET
+    $secs = Wait-Until { (Get-Prop "/Houseguest/RunDone") -like "$cid *" } 10
+    $done = Get-Prop "/Houseguest/RunDone"
+    if ($secs -ne $null -and $done -eq "$cid 130") { Add-Result "PASS a cancelled job stops at once (status 130 after $secs s)" } else { Add-Result "FAIL cancel: '$done' after $secs s" }
+    Remove-Item (Join-Path $runDir "jobs\$cid.job"), (Join-Path $runDir "out\$cid.*") -Force -ErrorAction SilentlyContinue
     $r = Invoke-Houseguest run hgprobe-not-here
     if ($r.Rc -ne 0) { Add-Result "PASS houseguest run of a missing program fails (exit $($r.Rc))" } else { Add-Result "FAIL missing program returned 0" }
     $r = Invoke-Houseguest sh "echo log-$token >> /host/hgup/qnx.log"
@@ -163,6 +197,8 @@ try {
     $r = Invoke-Houseguest share add hgup $Work
     $r2 = Invoke-Houseguest sh "cat /host/hgup/hello.txt"
     if ($r.Rc -eq 0 -and $r2.Text -match $token) { Add-Result "PASS the share added back works without restarting houseguestd" } else { Add-Result "FAIL share added back: $($r.Text) / $($r2.Text)" }
+    $r = Invoke-Houseguest sh "grep '^share changes' /dev/houseguest"
+    if ($r.Text -match 'share changes from the host ([0-9]+)' -and [int]$Matches[1] -ge 2) { Add-Result "PASS the host's notice of share changes reached houseguestd ($($Matches[1]) changes)" } else { Add-Result "FAIL share change notices: $($r.Text)" }
     $r = Invoke-Houseguest sh "ls /host | grep -c '^hgup$'"
     if (@($r.Out)[-1] -eq '1') { Add-Result "PASS /host lists the share once" } else { Add-Result "FAIL /host lists hgup $(@($r.Out)[-1]) times" }
 
@@ -196,6 +232,20 @@ try {
     }
     if ($cleared -eq $Resets) { Add-Result "PASS the ready flag is gone right after each reset ($cleared/$Resets)" } else { Add-Result "FAIL the ready flag survived $($Resets - $cleared) resets" }
     if ($ok -eq $Resets) { Add-Result "PASS houseguestd came up by itself after $ok/$Resets VM resets" } else { Add-Result "FAIL houseguestd served after only $ok/$Resets VM resets" }
+
+    # --- no network: unplug the VM's cable, start it, use it, plug it back
+    $null = Invoke-Houseguest down
+    & $vb modifyvm $HgVm --cableconnected1 off
+    $r = Invoke-Houseguest up
+    if ($r.Rc -eq 0 -and $r.Text -match '-> /host/hgup' -and $r.Text -match 'ready: QNX') { Add-Result "PASS houseguest up works with the network cable unplugged" } else { Add-Result "FAIL up without network: rc=$($r.Rc) $($r.Text)" }
+    $r = Invoke-HgIn $Work @("run", "cat", "hello.txt")
+    $r2 = Invoke-HgIn $Work @("run", "--", "sh", "-c", "ifconfig | grep -c 'inet 192.168.'")
+    if ($r.Rc -eq 0 -and $r.Text -match $token -and @($r2.Out)[-1] -eq '0') { Add-Result "PASS houseguest run works with no network (QNX has no host-only address)" } else { Add-Result "FAIL run without network: $($r.Text) / $($r2.Text)" }
+    $null = Invoke-Houseguest down
+    & $vb modifyvm $HgVm --cableconnected1 on
+    $r = Invoke-Houseguest up
+    $r2 = Invoke-Houseguest sh "cat /host/hgup/hello.txt"
+    if ($r.Rc -eq 0 -and $r2.Text -match $token) { Add-Result "PASS with the cable back, the address returns and ssh works again" } else { Add-Result "FAIL network back: $($r.Text) / $($r2.Text)" }
 } catch {
     Add-Result ("FAIL script error: " + $_.Exception.Message + " (line " + $_.InvocationInfo.ScriptLineNumber + ")")
 }
