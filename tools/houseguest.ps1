@@ -17,21 +17,14 @@
 # default %USERPROFILE%\.ssh\id_ed25519, the key given to mkqnximage --ssh-ident), HOUSEGUEST_USER (default
 # root), HOUSEGUEST_SSH_OPTS (more ssh options). The VM's address comes from houseguestd (/Houseguest/IP).
 $ErrorActionPreference = "Continue"
-$Vm = if ($env:HOUSEGUEST_VM) { $env:HOUSEGUEST_VM } else { "qnxvm" }
-$Key = if ($env:HOUSEGUEST_KEY) { $env:HOUSEGUEST_KEY } else { Join-Path $HOME ".ssh\id_ed25519" }
-$User = if ($env:HOUSEGUEST_USER) { $env:HOUSEGUEST_USER } else { "root" }
-$vbDir = if ($env:VBOX_MSI_INSTALL_PATH) { $env:VBOX_MSI_INSTALL_PATH } else { "C:\Program Files\Oracle\VirtualBox" }
-$vb = Join-Path $vbDir "VBoxManage.exe"
-$stateDir = Join-Path $env:LOCALAPPDATA "houseguest"
+. (Join-Path $PSScriptRoot "common.ps1")
+$Vm = $HgVm
+$vb = $HgVBox
 $repo = Split-Path $PSScriptRoot -Parent
 
 function Stop-Houseguest([string]$msg, [int]$code = 1) { [Console]::Error.WriteLine("houseguest: $msg"); exit $code }
 
-function Get-Prop([string]$name) {
-    $v = @(& $vb guestproperty get $Vm $name) | Where-Object { $_ -like 'Value: *' } | Select-Object -First 1
-    if ($v) { return $v.Substring(7) }
-    return $null
-}
+function Get-Prop([string]$name) { return Get-HgProp $name }
 
 function Test-Running {
     $info = @(& $vb showvminfo $Vm --machinereadable)
@@ -39,31 +32,15 @@ function Test-Running {
     return [bool]($info -match '^VMState="running"')
 }
 
-# shares of the VM: permanent and transient
-function Get-Shares {
-    $info = @(& $vb showvminfo $Vm --machinereadable)
-    $names = @{}; $paths = @{}
-    foreach ($l in $info) {
-        if ($l -match '^SharedFolderName(\w+Mapping\d+)="(.*)"$') { $names[$Matches[1]] = $Matches[2] }
-        elseif ($l -match '^SharedFolderPath(\w+Mapping\d+)="(.*)"$') { $paths[$Matches[1]] = $Matches[2] -replace '\\\\', '\' }  # written with \\
-    }
-    foreach ($k in $names.Keys) { [pscustomobject]@{ Name = $names[$k]; Path = $paths[$k] } }
-}
+function Get-Shares { Get-HgShares }
 
 function Get-SshArgs([string]$ip) {
-    if (-not (Test-Path $Key)) { Stop-Houseguest "no ssh key at $Key (set HOUSEGUEST_KEY)" }
-    New-Item -ItemType Directory -Force $stateDir | Out-Null
-    $a = @("-i", $Key, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
-           "-o", "StrictHostKeyChecking=accept-new", "-o", "HostKeyAlias=houseguest-$Vm",
-           "-o", "UserKnownHostsFile=$stateDir\known_hosts",
-           # Windows OpenSSH 9.5 and the QNX 8.0 sshd: the default cipher/MAC pair fails ("Corrupted MAC")
-           "-c", "aes128-ctr", "-o", "MACs=hmac-sha2-256")
-    if ($env:HOUSEGUEST_SSH_OPTS) { $a += ($env:HOUSEGUEST_SSH_OPTS -split ' ' | Where-Object { $_ }) }
-    return $a + @("$User@$ip")
+    if (-not (Test-Path $HgKey)) { Stop-Houseguest "no ssh key at $HgKey (set HOUSEGUEST_KEY)" }
+    return (Get-HgSshOpts) + @("$HgUser@$ip")
 }
 
 function Get-Ip {
-    $ip = Get-Prop "/Houseguest/IP"
+    $ip = Get-HgIp
     if (-not $ip) { Stop-Houseguest "no address from houseguestd yet (is it running? try: houseguest status)" }
     return $ip
 }

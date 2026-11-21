@@ -11,6 +11,7 @@
 #define GP_FN_GET_PROP        1
 #define GP_FN_SET_PROP_VALUE  3
 #define GP_FN_DEL_PROP        4
+#define GP_FN_GET_NOTIFICATION 6   /* waits on the host until a matching property changes */
 
 #define GP_MAX_NAME   64
 #define GP_MAX_VALUE  1024

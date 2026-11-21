@@ -286,10 +286,11 @@ int sf_flush(sf_ctx_t *c, uint32_t root, uint64_t handle)
     return call(c, SF_FN_FLUSH, p, 2);
 }
 
+/* status numbers as listed in Linux include/uapi/linux/vbox_err.h (MIT); anything else is EIO */
 int sf_errno(int vrc)
 {
     switch (vrc) {
-    case -2: case -4: case -6: case -22402: return EINVAL;
+    case -2: case -4: case -6: return EINVAL;
     case -8: return ENOMEM;
     case -10: case -38: case -114: case -116: return EACCES;
     case -12: case -36: case -37: case -19: return ENOTSUP;
@@ -298,7 +299,6 @@ int sf_errno(int vrc)
     case -41: case -42: return EOVERFLOW;
     case -52: return EAGAIN;
     case -58: case -104: return EILSEQ;
-    case -70: return ECANCELED;
     case -78: case -102: case -103: return ENOENT;
     case -105: return EEXIST;
     case -106: return EMFILE;
@@ -312,12 +312,9 @@ int sf_errno(int vrc)
     case -127: return EISDIR;
     case -128: return EFBIG;
     case -138: return EBUSY;
-    case -139: case -140: return EINVAL;
-    case -145: return ENOENT;
     case -152: return ENOSPC;
     case -156: return ELOOP;
     case -301: return EPIPE;
-    case -100: case -250: case -257: return EIO;
     }
     return EIO;
 }

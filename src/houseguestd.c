@@ -1459,6 +1459,12 @@ int main(int argc, char **argv)
 
     if (hg_dev_open(&dev, 1) != 0)
         return 1;
+    if (!(dev.host_features & HG_HOSTF_HGCM_PHYS_PAGE_LIST)) {
+        /* every buffer goes to the host as a list of physical pages */
+        fprintf(stderr, "houseguestd: this VirtualBox (%u.%u.%u) does not take page lists\n",
+                dev.host_major, dev.host_minor, dev.host_build);
+        return 1;
+    }
     rc = hg_report_guest_info(&dev);
     if (rc < 0) {
         fprintf(stderr, "houseguestd: host refused guest info (%s)\n", hg_rc_str(rc));

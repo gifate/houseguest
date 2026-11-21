@@ -1,20 +1,18 @@
 # Houseguest: the Windows command and the ways things break (Windows PowerShell 5.1).
-# Needs: the VM running, the programs in /data/home/root (tools\dev-deploy.ps1 -NoStart) and, for the
-# reset test, an image made with "houseguest image" (houseguestd starts by itself at boot).
+# Needs: the VM running, the programs in $GuestBin (tools\dev-deploy.ps1 -NoStart), the settings in
+# tools\common.ps1 (HOUSEGUEST_KEY at least) and, for the reset test, an image made with
+# "houseguest image" (houseguestd starts by itself at boot).
 #   houseguest up / run / sh / status / share / unshare / restart from Windows
 #   SIGTERM and kill -9 of houseguestd, a share removed and added back, clock jumps, VM resets
 # Every result is a PASS or FAIL line (same rules as run_rw.ps1). Writes tests\last_break.log
-param([string]$Work = "C:\Users\you\qnxvm\share-up", [int]$Resets = 10)
+param([string]$Work = (Join-Path $PSScriptRoot "work\share-up"), [string]$GuestBin = "/data/home/root",
+      [int]$Resets = 10)
 $ErrorActionPreference = "Stop"
-$q = "C:\Users\you\qnxvm\ssh-helper.ps1"
-$vb = "C:\Program Files\Oracle\VirtualBox\VBoxManage.exe"
 $root = Split-Path $PSScriptRoot -Parent
 $t = $Work
-$GuestBin = "/data/home/root"
-$Expected = 17
+$Expected = 18
 $log = New-Object System.Collections.Generic.List[string]
 . (Join-Path $PSScriptRoot "lib.ps1")
-$env:HOUSEGUEST_KEY = "C:\Users\you\qnxvm\ssh\id_ed25519"
 $gw = Join-Path $root "tools\houseguest.cmd"
 
 # run houseguest.cmd; returns its exit status and output lines
@@ -24,12 +22,11 @@ function Invoke-Houseguest {
     [pscustomobject]@{ Rc = $LASTEXITCODE; Out = $out; Text = ($out -join ' | ') }
 }
 function Get-Prop([string]$name) {
-    $v = @(& $vb guestproperty get qnxvm $name) | Where-Object { $_ -like 'Value: *' } | Select-Object -First 1
-    if ($v) { $v.Substring(7) } else { $null }
+    return Get-HgProp $name
 }
 # QNX clock minus host clock, in ms (hgprobe reads the host time through the VMMDev)
 function Get-ClockDiff {
-    $o = @(& $q "$GuestBin/hgprobe time 2>&1") -join ' '
+    $o = @(Invoke-Qnx "$GuestBin/hgprobe time 2>&1") -join ' '
     if ($o -match 'guest - host = (-?\d+) ms') { return [int]$Matches[1] }
     return $null
 }
@@ -48,6 +45,7 @@ try {
     $token = [guid]::NewGuid().ToString("N").Substring(0, 12)
     [IO.File]::WriteAllText((Join-Path $Work "hello.txt"), "hello $token`n")
     Copy-Item (Join-Path $root "out\hgprobe") (Join-Path $Work "bin\hgprobe")
+    if (@(Get-HgShares | Where-Object { $_.Name -eq 'gwup' }).Count -gt 0) { & $vb sharedfolder remove $HgVm --name gwup --transient }
 
     # --- the Windows command
     $r = Invoke-Houseguest up $Work -Name gwup
@@ -118,17 +116,19 @@ try {
         Add-Result "PASS an 800 ms difference is slewed away within $secs s without a jump (slews $($before.clock_slews) -> $($after.clock_slews))"
     } else { Add-Result "FAIL slew: secs=$secs diff=$(Get-ClockDiff) steps $($before.clock_steps)->$($after.clock_steps) slews $($before.clock_slews)->$($after.clock_slews)" }
 
+    # --- an HGCM request the host keeps waiting is given up: the cancel frees it, the connection still works
+    Invoke-Guest "$GuestBin/hgprobe hgcm-timeout 1000"
+
     # --- VM resets: houseguestd must start by itself (image made with "houseguest image") and serve the share
     $ok = 0; $times = @()
     for ($i = 1; $i -le $Resets; $i++) {
-        & $vb guestproperty unset qnxvm /Houseguest/Status | Out-Null
-        & $vb controlvm qnxvm reset | Out-Null
+        & $vb guestproperty unset $HgVm /Houseguest/Status | Out-Null
+        & $vb controlvm $HgVm reset | Out-Null
         $secs = Wait-Until { (Get-Prop "/Houseguest/Status") -eq 'ready' -and (Get-Prop "/Houseguest/IP") } 180
         if ($secs -eq $null) { Add-Result "INFO reset $i/${Resets}: no 'ready' within 180 s"; continue }
         $r = Invoke-Houseguest sh "cat /host/gwup/hello.txt"
         if ($r.Text -match $token) { $ok++; $times += $secs } else { Add-Result "INFO reset $i/${Resets}: ready after $secs s but: $($r.Text)" }
     }
-    Set-Content -Path "C:\Users\you\qnxvm\ssh\vmip.txt" -Value (Get-Prop "/Houseguest/IP") -Encoding ascii   # for ssh-helper
     if ($ok -eq $Resets) { Add-Result "PASS houseguestd came up by itself after $ok/$Resets VM resets (ready in $(($times | Measure-Object -Minimum).Minimum)-$(($times | Measure-Object -Maximum).Maximum) s)" }
     else { Add-Result "FAIL houseguestd served after only $ok/$Resets VM resets" }
 } catch {

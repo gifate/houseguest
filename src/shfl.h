@@ -4,7 +4,8 @@
  *
  * Function numbers and structure layouts follow the shared-folder host
  * interface as published under the MIT license in Linux
- * fs/vboxsf/shfl_hostintf.h (Copyright (C) 2006-2018 Oracle Corporation).
+ * fs/vboxsf/shfl_hostintf.h, Copyright (C) 2006-2018 Oracle Corporation.
+ * The notice and license text are in THIRD-PARTY-NOTICES.md.
  */
 #ifndef HOUSEGUEST_SHFL_H
 #define HOUSEGUEST_SHFL_H
@@ -29,7 +30,7 @@ enum {
     SF_FN_MAP_FOLDER     = 17,
 };
 
-#define SF_MF_UTF8          0x00000001u   /* QUERY_MAPPINGS flags (VirtualBox shflsvc.h) */
+#define SF_MF_UTF8          0x00000001u   /* QUERY_MAPPINGS flags: values of the host interface */
 #define SF_MF_AUTOMOUNT     0x00000010u
 #define VERR_FILENAME_TOO_LONG_LOCAL (-120)
 #define SF_HANDLE_NIL       0xFFFFFFFFFFFFFFFFull

@@ -1,14 +1,28 @@
-# Shared helpers for the Houseguest test scripts (dot-sourced). The caller sets $q (ssh-helper), $vb (VBoxManage),
-# $t (host folder with g2h\ for HASH/BACK lines), $Expected and $log before using them.
+# Shared helpers for the Houseguest test scripts (dot-sourced). The caller sets $t (host folder with g2h\
+# for HASH/BACK lines), $Expected and $log before using them. Settings: see tools\common.ps1.
 # SPDX-License-Identifier: MIT
+. (Join-Path $PSScriptRoot "..\tools\common.ps1")
+$vb = $HgVBox
 
 function Add-Result([string]$line) { $log.Add($line); Write-Output $line }
+
+# make sure the VM has a transient share NAME for PATH (re-added if it points elsewhere)
+function Set-TestShare([string]$name, [string]$path, [switch]$ReadOnly) {
+    New-Item -ItemType Directory -Force $path | Out-Null
+    $have = @(Get-HgShares | Where-Object { $_.Name -eq $name })
+    if ($have.Count -gt 0 -and $have[0].Path.TrimEnd('\') -eq $path.TrimEnd('\')) { return }
+    if ($have.Count -gt 0) { & $HgVBox sharedfolder remove $HgVm --name $name --transient | Out-Null }
+    $a = @("sharedfolder", "add", $HgVm, "--name", $name, "--hostpath", $path, "--transient")
+    if ($ReadOnly) { $a += "--readonly" }
+    & $HgVBox @a
+    if ($LASTEXITCODE -ne 0) { throw "could not share $path as $name" }
+}
 
 # Run a command on QNX. HASH/BACK lines are checked against the file on the host; other lines are kept.
 # Guest stderr is kept as INFO lines (a failing command is caught by its exit status and the result count).
 function Invoke-Guest([string]$cmd) {
     $ErrorActionPreference = 'Continue'
-    $all = @(& $q $cmd 2>&1)
+    $all = @(Invoke-Qnx $cmd 2>&1)
     $rc = $LASTEXITCODE
     $out = @()
     foreach ($item in $all) {
@@ -30,8 +44,9 @@ function Invoke-Guest([string]$cmd) {
 # Start a guest command in its own ssh session; give up (and kill the ssh client) after $waitMs.
 function Start-GuestSession([string]$cmd, [int]$waitMs) {
     $psi = New-Object Diagnostics.ProcessStartInfo
-    $psi.FileName = "powershell.exe"
-    $psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$q`" `"$cmd`""
+    $psi.FileName = "ssh.exe"
+    $parts = @(Get-HgSshOpts) + @((Get-HgTarget), $cmd)
+    $psi.Arguments = (($parts | ForEach-Object { '"' + ($_ -replace '"', '\"') + '"' }) -join ' ')
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
@@ -55,13 +70,13 @@ function Start-GuestSession([string]$cmd, [int]$waitMs) {
 # (houseguestd publishes seq=0 when it starts; the first SIGHUP makes seq=1).
 $script:seq = 0
 function Get-Stats {
-    & $q 'slay -s SIGHUP houseguestd > /dev/null 2>&1' | Out-Null
+    Invoke-Qnx 'slay -s SIGHUP houseguestd > /dev/null 2>&1' | Out-Null
     for ($i = 0; $i -lt 20; $i++) {
         Start-Sleep -Milliseconds 150
-        $v = @(& $vb guestproperty get qnxvm /Houseguest/Stats) | Where-Object { $_ -like 'Value: *' } | Select-Object -First 1
+        $v = Get-HgProp "/Houseguest/Stats"
         if ($v) {
             $h = @{}
-            foreach ($kv in ($v.Substring(7) -split ' ')) { $a = $kv -split '=', 2; if ($a.Count -eq 2) { $h[$a[0]] = [long]$a[1] } }
+            foreach ($kv in ($v -split ' ')) { $a = $kv -split '=', 2; if ($a.Count -eq 2) { $h[$a[0]] = [long]$a[1] } }
             if ($h.ContainsKey('seq') -and $h['seq'] -gt $script:seq) { $script:seq = $h['seq']; return $h }
         }
     }

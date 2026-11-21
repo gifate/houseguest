@@ -1,36 +1,27 @@
 # Houseguest read/write tests, host side (Windows PowerShell 5.1).
-# Needs: the VM running and the programs copied to /data/home/root (tools\dev-deploy.ps1 -NoStart).
-# The script starts houseguestd itself the default way (no flags = daemon, no request log) and runs
-# every test on that daemon. Shares "hgtest" (read/write) and "gwro" (read-only) are added as
-# transient shares when missing.
+# Needs: the VM running, the programs copied to $GuestBin (tools\dev-deploy.ps1 -NoStart) and the
+# settings in tools\common.ps1 (HOUSEGUEST_KEY at least). The script starts houseguestd itself the default
+# way (no flags = daemon, no request log) and runs every test on that daemon. It shares two host
+# folders as "hgtest" (read/write) and "gwro" (read-only) while the VM runs.
 # Every result is a PASS or FAIL line. Any other output line, a missing result (the count must be
 # exactly $Expected), a guest command that fails without a FAIL line, or a script error is a FAIL.
 # Writes the full log to tests\last_rw.log
-param([string]$Share = "C:\Users\you\qnxvm\share-test", [string]$RoShare = "C:\Users\you\qnxvm\share-ro",
-      [int]$RaceSeconds = 15)
+param([string]$Share = (Join-Path $PSScriptRoot "work\share-test"),
+      [string]$RoShare = (Join-Path $PSScriptRoot "work\share-ro"),
+      [string]$GuestBin = "/data/home/root", [int]$RaceSeconds = 15)
 $ErrorActionPreference = "Stop"
-$q = "C:\Users\you\qnxvm\ssh-helper.ps1"
-$vb = "C:\Program Files\Oracle\VirtualBox\VBoxManage.exe"
 $root = Split-Path $PSScriptRoot -Parent
 $t = Join-Path $Share "gw-test"
 $HgDir = "/host/hgtest/gw-test"
-$GuestBin = "/data/home/root"
 $Expected = 97
 $log = New-Object System.Collections.Generic.List[string]
 . (Join-Path $PSScriptRoot "lib.ps1")
 
 try {
     # --- shares
-    New-Item -ItemType Directory -Force $RoShare | Out-Null
+    Set-TestShare hgtest $Share
+    Set-TestShare gwro $RoShare -ReadOnly
     Set-Content -Path (Join-Path $RoShare "ro.txt") -Value "read only" -Encoding ascii
-    $info = & $vb showvminfo qnxvm --machinereadable
-    if (-not ($info -match '^SharedFolderNameTransientMapping\d+="hgtest"')) {
-        New-Item -ItemType Directory -Force $Share | Out-Null
-        & $vb sharedfolder add qnxvm --name hgtest --hostpath $Share --transient
-    }
-    if (-not ($info -match '^SharedFolderNameTransientMapping\d+="gwro"')) {
-        & $vb sharedfolder add qnxvm --name gwro --hostpath $RoShare --readonly --transient
-    }
 
     # --- host -> guest data
     if (Test-Path $t) { Remove-Item -Recurse -Force $t }
@@ -70,7 +61,7 @@ public static extern bool DeviceIoControl(Microsoft.Win32.SafeHandles.SafeFileHa
     $fs.Position = 4GB + 123
     $m = [Text.Encoding]::ASCII.GetBytes("MARK4G+123"); $fs.Write($m, 0, $m.Length); $fs.Close()
 
-    & $q -Put (Join-Path $root "tests\qnx_rw.sh") -To /tmp/qnx_rw.sh
+    Send-QnxFile (Join-Path $root "tests\qnx_rw.sh") /tmp/qnx_rw.sh
 
     # --- start houseguestd the default way (no flags = daemon): the shell must get control back, and the
     # daemon must outlive the ssh session that started it (SIGHUP publishes stats, it does not stop it)
@@ -114,7 +105,7 @@ public static extern bool DeviceIoControl(Microsoft.Win32.SafeHandles.SafeFileHa
     # --- exec from the share, SIGINT during a read
     Invoke-Guest 'sh /tmp/qnx_rw.sh exec'
     $before = Get-Stats
-    Invoke-Guest 'sh /tmp/qnx_rw.sh sigint'
+    Invoke-Guest "HG_BIN=$GuestBin sh /tmp/qnx_rw.sh sigint"
     $after = Get-Stats
     if ($before -and $after -and $after.unblocked -gt $before.unblocked) { Add-Result "PASS the read was cut short inside houseguestd (unblocked $($before.unblocked) -> $($after.unblocked))" }
     else { Add-Result "FAIL the signal did not reach houseguestd mid-read (unblocked $($before.unblocked) -> $($after.unblocked))" }

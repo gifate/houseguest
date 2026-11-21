@@ -68,6 +68,7 @@ enum {
 #define HG_VERR_INVALID_PARAMETER      (-2)
 #define HG_VERR_NOT_SUPPORTED          (-37)
 #define HG_VERR_TIMEOUT                (-40)
+#define HG_VERR_NOT_FOUND              (-78)
 #define HG_VERR_BUFFER_OVERFLOW        (-41)
 
 #pragma pack(push, 4)
@@ -213,6 +214,8 @@ typedef struct hg_dev {
     /* the 50 ms fallback timer fired: the host was still busy (slow) or the
      * request was already done and the interrupt did not wake us (missed) */
     volatile unsigned slow_waits, missed_wakeups;
+    volatile unsigned timeouts, lost_slots;   /* HGCM requests given up / whose slot stays taken */
+    int         last_cancel_rc;
     int         filter_rc;
     int         irq_attached;      /* 0 pending, 1 ok, -1 failed */
     unsigned    timeout_ms;

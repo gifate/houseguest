@@ -1,9 +1,9 @@
 # Replace a program on Windows with one of the SAME size (a few bytes differ) and run it again on QNX.
 # A = new content a later second, B = the same second, C = an identical time stamp.
 # QNX must run the new program every time (no stale cached copy).
-param([string]$Share = "C:\Users\you\qnxvm\share-test")
+param([string]$Share = (Join-Path $PSScriptRoot "work\share-test"))
 $ErrorActionPreference = "Stop"
-$q = "C:\Users\you\qnxvm\ssh-helper.ps1"
+. (Join-Path $PSScriptRoot "..\tools\common.ps1")
 $root = Split-Path $PSScriptRoot -Parent
 $b = [IO.File]::ReadAllBytes((Join-Path $root "out\hgtest"))
 $dst = Join-Path $Share "ss_app"
@@ -23,7 +23,7 @@ function Write-Variant([string]$word, $stamp) {
     [IO.File]::WriteAllBytes($dst, $v)
     if ($stamp) { (Get-Item $dst).LastWriteTimeUtc = $stamp }
 }
-function Invoke-App { (& $q '/host/hgtest/ss_app 2>&1 | head -1') -join '' }
+function Invoke-App { (Invoke-Qnx '/host/hgtest/ss_app 2>&1 | head -1') -join '' }
 
 Write-Variant "usage" $null
 $r0 = Invoke-App

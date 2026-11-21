@@ -105,6 +105,49 @@ static int cmd_prop(const char *op, const char *name, const char *value)
     return rc < 0;
 }
 
+/* One HGCM request the host keeps waiting (a notification for a property that never
+ * changes), given up after MS: the cancel must free the request and leave the
+ * connection usable. Prints PASS/FAIL. */
+static int cmd_hgcm_timeout(unsigned ms)
+{
+    gp_ctx_t g;
+    hg_parm_t p[4];
+    char v[GP_MAX_VALUE + 1];
+    struct timespec a, b;
+    int32_t result = 0;
+    long long el;
+    int rc, rc2;
+
+    rc = gp_open(&g, &dev);
+    if (rc < 0 && report() >= 0)
+        rc = gp_open(&g, &dev);
+    if (rc < 0) {
+        printf("FAIL hgcm-timeout: connect VBoxGuestPropSvc: %s\n", hg_rc_str(rc));
+        return 1;
+    }
+    strcpy((char *)g.buf.va, "/Houseguest/NeverSet/*");
+    memset(p, 0, sizeof(p));
+    p[0].type = HG_HGCM_PARM_PAGELIST; p[0].buf = &g.buf; p[0].off = 0;
+    p[0].size = (uint32_t)strlen((char *)g.buf.va) + 1; p[0].dir = HG_HGCM_DIR_TO_HOST;
+    p[1].type = HG_HGCM_PARM_64BIT;                       /* timestamp 0: next change */
+    p[2].type = HG_HGCM_PARM_PAGELIST; p[2].buf = &g.buf; p[2].off = 1024;
+    p[2].size = 1024; p[2].dir = HG_HGCM_DIR_FROM_HOST;
+    p[3].type = HG_HGCM_PARM_32BIT;
+    dev.timeout_ms = ms;
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    rc = hg_hgcm_call(&dev, g.client, GP_FN_GET_NOTIFICATION, p, 4, &result);
+    clock_gettime(CLOCK_MONOTONIC, &b);
+    dev.timeout_ms = 30000;
+    el = (b.tv_sec - a.tv_sec) * 1000LL + (b.tv_nsec - a.tv_nsec) / 1000000;
+    rc2 = gp_get(&g, "/Houseguest/Version", v, sizeof(v), NULL);
+    printf("%s HGCM request given up after %lld ms (%s), cancel %s, slots kept %u, next request %s\n",
+           (rc == HG_VERR_TIMEOUT && el >= ms && el < ms + 2000 && dev.last_cancel_rc >= 0 &&
+            dev.lost_slots == 0 && rc2 >= 0) ? "PASS" : "FAIL",
+           el, hg_rc_str(rc), hg_rc_str(dev.last_cancel_rc), dev.lost_slots, hg_rc_str(rc2));
+    gp_close(&g);
+    return 0;
+}
+
 static int sf_open(sf_ctx_t *c)
 {
     uint32_t client;
@@ -166,6 +209,7 @@ static int cmd_ls(const char *share, const char *path)
     rc = sf_map_folder(&c, share, &root);
     if (rc < 0) {
         fprintf(stderr, "map %s: %s\n", share, hg_rc_str(rc));
+        hg_hgcm_disconnect(&dev, c.client);
         return 1;
     }
     memset(&cp, 0, sizeof(cp));
@@ -173,6 +217,8 @@ static int cmd_ls(const char *share, const char *path)
                    SF_CF_ACT_FAIL_IF_NEW | SF_CF_ACCESS_READ, &cp);
     if (rc < 0 || cp.handle == SF_HANDLE_NIL) {
         fprintf(stderr, "open dir %s: %s result=%u\n", path, hg_rc_str(rc), cp.result);
+        sf_unmap_folder(&c, root);
+        hg_hgcm_disconnect(&dev, c.client);
         return 1;
     }
     for (;;) {
@@ -203,7 +249,7 @@ int main(int argc, char **argv)
     int r;
 
     if (argc < 2) {
-        fprintf(stderr, "usage: hgprobe info|time|prop-set N V|prop-get N|prop-del N|shares|ls SHARE [PATH]\n");
+        fprintf(stderr, "usage: hgprobe info|time|prop-set N V|prop-get N|prop-del N|shares|ls SHARE [PATH]|hgcm-timeout MS\n");
         return 2;
     }
     if (hg_dev_open(&dev, 0) != 0)
@@ -222,6 +268,8 @@ int main(int argc, char **argv)
         r = cmd_shares();
     else if (strcmp(argv[1], "ls") == 0 && argc >= 3)
         r = cmd_ls(argv[2], argc > 3 ? argv[3] : "/");
+    else if (strcmp(argv[1], "hgcm-timeout") == 0 && argc == 3)
+        r = cmd_hgcm_timeout((unsigned)strtoul(argv[2], NULL, 10));
     else {
         fprintf(stderr, "bad command\n");
         r = 2;

@@ -310,7 +310,9 @@ int hg_report_guest_info(hg_dev_t *dev)
 /* ------------------------------------------------------------------ */
 /* HGCM                                                                */
 
-static int hgcm_wait(hg_dev_t *dev, volatile hg_hgcm_hdr_t *h, uint64_t pa)
+/* Wait for an HGCM request to complete. *lost = 1 means the host may still
+ * write into the request later: the caller must not reuse its slot. */
+static int hgcm_wait(hg_dev_t *dev, volatile hg_hgcm_hdr_t *h, uint64_t pa, int *lost)
 {
     uint64_t deadline;
     unsigned delay_us = 5;
@@ -352,18 +354,34 @@ static int hgcm_wait(hg_dev_t *dev, volatile hg_hgcm_hdr_t *h, uint64_t pa)
     }
     __sync_synchronize();
     if (!(h->flags & HG_HGCM_REQ_DONE)) {
-        /* give up: ask the host to cancel, then wait for it to let go of the memory */
+        /* Give up and ask the host to cancel. Success: the host has let go
+         * of the request (it does not mark the original one). VERR_NOT_FOUND:
+         * it was completing at that moment, so wait a little for DONE.
+         * Anything else: the host may still write into the request later. */
         uint64_t cpa;
+        int crc;
         hg_hgcm_cancel2_t *c = hg_slot_get(dev, &cpa);
         req_init(&c->hdr, HG_REQ_HGCM_CANCEL2, sizeof(*c));
         c->phys_req = (uint32_t)pa;
         req_kick(dev, cpa);
+        crc = c->hdr.rc;
         hg_slot_put(dev, c);
-        deadline = now_ms() + 5000;
-        while (!(h->flags & (HG_HGCM_REQ_DONE | HG_HGCM_REQ_CANCELLED)) && now_ms() < deadline) {
-            struct timespec ts = { 0, 1000000L };
-            nanosleep(&ts, NULL);
+        dev->timeouts++;
+        dev->last_cancel_rc = crc;
+        if (crc >= 0)
+            return HG_VERR_TIMEOUT;
+        if (crc == HG_VERR_NOT_FOUND) {
+            deadline = now_ms() + 1000;
+            while (!(h->flags & HG_HGCM_REQ_DONE) && now_ms() < deadline) {
+                struct timespec ts = { 0, 1000000L };
+                nanosleep(&ts, NULL);
+            }
+            __sync_synchronize();
+            if (h->flags & HG_HGCM_REQ_DONE)
+                return h->hdr.rc;
         }
+        *lost = 1;
+        dev->lost_slots++;
         return HG_VERR_TIMEOUT;
     }
     return h->hdr.rc;
@@ -373,18 +391,19 @@ int hg_hgcm_connect(hg_dev_t *dev, const char *service, uint32_t *client_id)
 {
     uint64_t pa;
     hg_hgcm_connect_t *r = hg_slot_get(dev, &pa);
-    int rc;
+    int rc, lost = 0;
 
     req_init(&r->h.hdr, HG_REQ_HGCM_CONNECT, sizeof(*r));
     r->loc_type = HG_HGCM_LOC_LOCALHOST_EXISTING;
     strncpy(r->name, service, sizeof(r->name) - 1);
     req_kick(dev, pa);
-    rc = hgcm_wait(dev, &r->h, pa);
+    rc = hgcm_wait(dev, &r->h, pa, &lost);
     if (rc >= 0)
         rc = r->h.result;
     if (rc >= 0)
         *client_id = r->client_id;
-    hg_slot_put(dev, r);
+    if (!lost)
+        hg_slot_put(dev, r);
     return rc;
 }
 
@@ -392,15 +411,16 @@ int hg_hgcm_disconnect(hg_dev_t *dev, uint32_t client_id)
 {
     uint64_t pa;
     hg_hgcm_disconnect_t *r = hg_slot_get(dev, &pa);
-    int rc;
+    int rc, lost = 0;
 
     req_init(&r->h.hdr, HG_REQ_HGCM_DISCONNECT, sizeof(*r));
     r->client_id = client_id;
     req_kick(dev, pa);
-    rc = hgcm_wait(dev, &r->h, pa);
+    rc = hgcm_wait(dev, &r->h, pa, &lost);
     if (rc >= 0)
         rc = r->h.result;
-    hg_slot_put(dev, r);
+    if (!lost)
+        hg_slot_put(dev, r);
     return rc;
 }
 
@@ -413,7 +433,7 @@ int hg_hgcm_call(hg_dev_t *dev, uint32_t client_id, uint32_t fn,
     hg_hgcm_parm_t *hp = (hg_hgcm_parm_t *)(base + sizeof(*c));
     size_t off = sizeof(*c) + n * sizeof(hg_hgcm_parm_t);
     unsigned i;
-    int rc;
+    int rc, lost = 0;
 
     off = (off + 7u) & ~(size_t)7u;
     for (i = 0; i < n; i++) {
@@ -465,7 +485,7 @@ int hg_hgcm_call(hg_dev_t *dev, uint32_t client_id, uint32_t fn,
     c->parm_count = n;
 
     req_kick(dev, pa);
-    rc = hgcm_wait(dev, &c->h, pa);
+    rc = hgcm_wait(dev, &c->h, pa, &lost);
     if (rc >= 0) {
         *result = c->h.result;
         for (i = 0; i < n; i++) {
@@ -482,7 +502,8 @@ int hg_hgcm_call(hg_dev_t *dev, uint32_t client_id, uint32_t fn,
             }
         }
     }
-    hg_slot_put(dev, base);
+    if (!lost)
+        hg_slot_put(dev, base);    /* a lost request keeps its slot (and its data buffer is suspect) */
     return rc;
 }
 
@@ -603,7 +624,6 @@ const char *hg_rc_str(int rc)
     case -103: return "VERR_PATH_NOT_FOUND";
     case -105: return "VERR_ALREADY_EXISTS";
     case -201: return "VERR_NO_MORE_FILES";
-    case -2900: return "VERR_HGCM_SERVICE_NOT_FOUND";
     }
     snprintf(buf, sizeof(buf), "rc=%d", rc);
     return buf;
