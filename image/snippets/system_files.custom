@@ -1,0 +1,5 @@
+# Houseguest (begin)
+# houseguestd and hgprobe on the system partition (copied to local/houseguest/ by "houseguest image")
+[perms=0555] bin/houseguestd=local/houseguest/houseguestd
+[perms=0555] bin/hgprobe=local/houseguest/hgprobe
+# Houseguest (end)

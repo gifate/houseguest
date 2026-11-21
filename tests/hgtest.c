@@ -10,6 +10,7 @@
  *   hgtest off64 FILE           offsets past 4 GB (FILE: sparse 5 GB, "MARK4G+123" at 4 GB + 123)
  *   hgtest read4g FILE          one read() asking for exactly 4 GB from a small FILE
  *   hgtest sigint FILE          SIGINT 20 ms into one big read()
+ *   hgtest clockshift MS        move the QNX clock by MS milliseconds
  *
  * Prints "PASS ..." / "FAIL ..." lines; exit status = number of failures.
  */
@@ -462,6 +463,16 @@ int main(int argc, char **argv)
         cmd_off64(argv[2]);
     else if (argc >= 3 && strcmp(argv[1], "read4g") == 0)
         cmd_read4g(argv[2]);
+    else if (argc >= 3 && strcmp(argv[1], "clockshift") == 0) {
+        /* move the QNX clock by MS milliseconds (for the clock test) */
+        struct timespec ts;
+        long long ns;
+        clock_gettime(CLOCK_REALTIME, &ts);
+        ns = (long long)ts.tv_sec * 1000000000LL + ts.tv_nsec + atoll(argv[2]) * 1000000LL;
+        ts.tv_sec = (time_t)(ns / 1000000000LL);
+        ts.tv_nsec = (long)(ns % 1000000000LL);
+        CHECK(clock_settime(CLOCK_REALTIME, &ts) == 0, "QNX clock moved by %s ms", argv[2]);
+    }
     else if (argc >= 5 && strcmp(argv[1], "parallel") == 0)
         cmd_parallel(argv[2], (unsigned)atoi(argv[3]), (unsigned)atoi(argv[4]));
     else {

@@ -1560,6 +1560,11 @@ int main(int argc, char **argv)
             pthread_setname_np(t, "houseguest-sync");
     }
     set_status("ready");
+    {
+        char st[256];
+        stats_text(st, sizeof(st));    /* seq=0: replaces counters left by an earlier run */
+        prop_set("/Houseguest/Stats", st);
+    }
     fprintf(stderr, "houseguestd %s: %s ready (VirtualBox %u.%u.%u, irq %d%s)\n", HG_VERSION,
             mountpoint, dev.host_major, dev.host_minor, dev.host_build, dev.irq,
             dev.use_irq ? "" : ", polling");

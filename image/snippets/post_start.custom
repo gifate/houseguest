@@ -1,0 +1,6 @@
+# Houseguest (begin)
+# Start houseguestd at the end of start-up: /host, clock on host time, IP and "ready" to the host.
+# It needs root (VMMDev I/O ports and interrupt). With security policies on, give houseguestd_t a policy.
+echo "---> Starting houseguestd"
+START_P(houseguestd_t) /system/bin/houseguestd
+# Houseguest (end)
