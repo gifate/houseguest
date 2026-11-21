@@ -503,7 +503,11 @@ static void *irq_thread(void *arg)
     int id;
 
     if (hg_dma_alloc(&ack, 4096, 1) != 0) {
+        pthread_mutex_lock(&dev->lock);
         dev->use_irq = 0;
+        dev->irq_attached = -1;        /* hg_irq_start() is waiting for this */
+        pthread_cond_broadcast(&dev->cond);
+        pthread_mutex_unlock(&dev->lock);
         return NULL;
     }
     SIGEV_PULSE_INIT(&ev, coid, 21, HG_PULSE_IRQ, 0);

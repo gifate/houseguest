@@ -7,14 +7,24 @@
  *
  *     /host/<share>/<path>      read / write / create / mkdir / rm / rename
  *
- * usage: houseguestd [-d] [-v] [-m /host]
+ *     /dev/houseguest              status text (cat /dev/houseguest)
+ *
+ * It also keeps the QNX clock on the host's time and publishes the VM's
+ * IPv4 address, both through the VMMDev: guest properties /Houseguest/Status
+ * (ready / stopped), /Houseguest/Version, /Houseguest/IP and /Houseguest/Stats.
+ *
+ * usage: houseguestd [-d] [-v] [-t sec] [-m /host]
  *     -d   stay in the foreground (default: print the ready line, then
  *          become a daemon with stdin/stdout/stderr on /dev/null)
  *     -v   log each request to stderr (implies -d)
+ *     -t   seconds between clock and address checks (default 10;
+ *          0 = leave the clock alone)
  *     -m   mount point (default /host)
  *
- * SIGHUP publishes counters in the guest property /Houseguest/Stats (and on
- * stderr); SIGTERM or SIGINT detach /host and set /Houseguest/Status to stopped.
+ * Clock: a difference of 2 s or more (100 ms at start) is set at once;
+ * smaller ones are slewed with ClockAdjust() at up to 10 % of the tick.
+ * SIGHUP publishes counters in /Houseguest/Stats (and on stderr); SIGTERM or
+ * SIGINT detach /host and set /Houseguest/Status to stopped.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -28,7 +38,14 @@
 #include <time.h>
 #include <unistd.h>
 #include <dirent.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <devctl.h>
+#include <sys/dcmd_blk.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/neutrino.h>
 #include <sys/procmgr.h>
 
@@ -89,6 +106,11 @@ static uint32_t       sf_client;
 static volatile unsigned unblocked_ops;   /* reads/writes cut short by a signal */
 static const char    *mountpoint = "/host";
 static int            verbose;
+static unsigned       sync_sec = 10;        /* -t */
+static volatile int   clock_diff_ms;        /* host - guest at the last check */
+static volatile unsigned clock_steps, clock_slews;
+static char           cur_ip[64];
+static const char    *cur_status = "starting";
 static iofunc_attr_t  top_attr;
 static resmgr_connect_funcs_t cfuncs;
 static resmgr_io_funcs_t      ifuncs;
@@ -255,6 +277,26 @@ static int share_root(sf_ctx_t *c, const char *name, uint32_t *root)
     return share_root2(c, name, root, NULL);
 }
 
+/* A share removed on the host stays behind as a dead root while we keep it
+ * mapped (the host answers VERR_NOT_FOUND). Unmap it and map the name again:
+ * that finds the share if it was added back (it gets a new root). */
+static int share_remap(sf_ctx_t *c, const char *name, uint32_t *root, int *ro)
+{
+    unsigned i;
+
+    pthread_mutex_lock(&share_lock);
+    for (i = 0; i < nshares; i++) {
+        if (shares[i].root == *root) {
+            shares[i] = shares[--nshares];
+            sf_unmap_folder(c, *root);
+            break;
+        }
+    }
+    pthread_mutex_unlock(&share_lock);
+    logv("share %s: root %u is gone, mapping again\n", name, *root);
+    return share_root2(c, name, root, ro);
+}
+
 static ino_t path_ino(uint32_t root, const char *p)
 {
     uint64_t h = 1469598103934665603ull ^ root;
@@ -362,8 +404,13 @@ static int load_dents(sf_ctx_t *c, hg_ocb_t *o)
             return sf_errno(rc);
         for (i = 0; i < n; i++) {
             char name[256];
-            if (sf_query_map_name(c, m[i].root, name, sizeof(name)) >= 0 &&
-                (err = add_dent(o, &cap, name, strlen(name), path_ino(m[i].root, "/"), S_IFDIR)))
+            unsigned k, dup = 0;
+            if (sf_query_map_name(c, m[i].root, name, sizeof(name)) < 0)
+                continue;
+            /* a share removed and added back is listed twice until the dead root is unmapped */
+            for (k = 2; k < o->ndents && !dup; k++)
+                dup = strcasecmp(o->dents[k].name, name) == 0;
+            if (!dup && (err = add_dent(o, &cap, name, strlen(name), path_ino(m[i].root, "/"), S_IFDIR)))
                 return err;
         }
         o->dents_ok = 1;
@@ -422,8 +469,10 @@ static int lookup1(sf_ctx_t *c, uint32_t root, const char *hp, sf_createparms_t 
     int rc;
     memset(cp, 0, sizeof(*cp));
     rc = sf_create(c, root, hp, SF_CF_LOOKUP | SF_CF_ACT_OPEN_IF_EXISTS | SF_CF_ACT_FAIL_IF_NEW, cp);
-    if (rc < 0)
-        return sf_errno(rc);
+    if (rc < 0) {
+        logv("lookup root=%u %s -> %s\n", root, hp, hg_rc_str(rc));
+        return rc == -78 ? ESTALE : sf_errno(rc);   /* VERR_NOT_FOUND: the root is gone */
+    }
     return cp->result == SF_FILE_EXISTS ? 0 : ENOENT;
 }
 
@@ -497,6 +546,14 @@ static int do_open(resmgr_context_t *ctp, io_open_t *msg, sf_ctx_t *c)
     GA(o)->a.mount = &hg_mount;
 
     err = lookup(c, root, rest, &cp);
+    if (err == ESTALE) {
+        if ((err = share_remap(c, share, &root, &ro)) != 0)
+            goto fail;
+        GA(o)->root = root;
+        GA(o)->ro = ro;
+        if ((err = lookup(c, root, rest, &cp)) == ESTALE)
+            err = ENOENT;
+    }
     if (ro && ((acc & _IO_FLAG_WR) || (err == ENOENT && (ioflag & O_CREAT)))) {
         err = (err == 0 || err == ENOENT) ? EROFS : err;
         goto fail;
@@ -601,13 +658,13 @@ static int hg_open(resmgr_context_t *ctp, io_open_t *msg, RESMGR_HANDLE_T *handl
     return err;
 }
 
-/* resolve a connect path to (root, host path); top-level share names cannot be changed */
-static int resolve(sf_ctx_t *c, const char *path, uint32_t *root, char *rest, size_t rlen)
+/* resolve a connect path to (root, host path); top-level share names cannot be changed.
+ * share gets the share name (256 bytes) for re_lookup(). */
+static int resolve(sf_ctx_t *c, const char *path, char *share, uint32_t *root, char *rest, size_t rlen)
 {
-    char share[256];
     int err;
 
-    if (split_path(path, share, sizeof(share), rest, rlen) != 0)
+    if (split_path(path, share, 256, rest, rlen) != 0)
         return ENAMETOOLONG;
     if (share[0] == '\0' || strcmp(rest, "/") == 0)
         return EPERM;
@@ -616,26 +673,42 @@ static int resolve(sf_ctx_t *c, const char *path, uint32_t *root, char *rest, si
     return 0;
 }
 
+/* lookup; if the share's root is gone, map the share again and look up once more */
+static int lookup_share(sf_ctx_t *c, const char *share, uint32_t *root, const char *hp, sf_createparms_t *cp)
+{
+    int err = lookup(c, *root, hp, cp);
+
+    if (err != ESTALE)
+        return err;
+    if ((err = share_remap(c, share, root, NULL)) != 0)
+        return err;
+    err = lookup(c, *root, hp, cp);
+    return err == ESTALE ? ENOENT : err;
+}
+
 static int hg_mknod(resmgr_context_t *ctp, io_mknod_t *msg, RESMGR_HANDLE_T *handle, void *reserved)
 {
     sf_ctx_t *c;
-    char rest[PATH_MAX];
+    char share[256], rest[PATH_MAX];
     uint32_t root;
     sf_createparms_t cp;
-    int err, rc;
+    int err, rc, tries = 0;
 
     if (!S_ISDIR(msg->connect.mode))
         return ENOTSUP;
     if ((c = ctx_get()) == NULL)
         return ENOMEM;
-    err = resolve(c, msg->connect.path, &root, rest, sizeof(rest));
+    err = resolve(c, msg->connect.path, share, &root, rest, sizeof(rest));
     if (err == EPERM)
         err = EEXIST;
     if (err == 0) {
+again:
         memset(&cp, 0, sizeof(cp));
         cp.info.mode = SF_TYPE_DIRECTORY | (msg->connect.mode & 0777);
         rc = sf_create(c, root, rest, SF_CF_DIRECTORY | SF_CF_ACT_CREATE_IF_NEW |
                        SF_CF_ACT_FAIL_IF_EXISTS | SF_CF_ACCESS_READ, &cp);
+        if (rc == -78 && tries++ == 0 && share_remap(c, share, &root, NULL) == 0)
+            goto again;            /* the share's root was gone */
         if (rc < 0)
             err = sf_errno(rc);
         else if (cp.handle == SF_HANDLE_NIL)
@@ -651,16 +724,16 @@ static int hg_mknod(resmgr_context_t *ctp, io_mknod_t *msg, RESMGR_HANDLE_T *han
 static int hg_unlink(resmgr_context_t *ctp, io_unlink_t *msg, RESMGR_HANDLE_T *handle, void *reserved)
 {
     sf_ctx_t *c;
-    char rest[PATH_MAX];
+    char share[256], rest[PATH_MAX];
     uint32_t root;
     sf_createparms_t cp;
     int err, rc;
 
     if ((c = ctx_get()) == NULL)
         return ENOMEM;
-    err = resolve(c, msg->connect.path, &root, rest, sizeof(rest));
+    err = resolve(c, msg->connect.path, share, &root, rest, sizeof(rest));
     if (err == 0)
-        err = lookup(c, root, rest, &cp);
+        err = lookup_share(c, share, &root, rest, &cp);
     if (err == 0) {
         int isdir = (cp.info.mode & SF_TYPE_MASK) == SF_TYPE_DIRECTORY;
         if (isdir && !S_ISDIR(msg->connect.mode))
@@ -682,7 +755,7 @@ static int hg_rename(resmgr_context_t *ctp, io_rename_t *msg, RESMGR_HANDLE_T *h
                      io_rename_extra_t *extra)
 {
     sf_ctx_t *c;
-    char src[PATH_MAX], dst[PATH_MAX];
+    char sshare[256], dshare[256], src[PATH_MAX], dst[PATH_MAX];
     const char *sp = extra->path;
     size_t ml = strlen(mountpoint);
     uint32_t sroot, droot;
@@ -696,13 +769,13 @@ static int hg_rename(resmgr_context_t *ctp, io_rename_t *msg, RESMGR_HANDLE_T *h
         sp++;
     if ((c = ctx_get()) == NULL)
         return ENOMEM;
-    err = resolve(c, sp, &sroot, src, sizeof(src));
+    err = resolve(c, sp, sshare, &sroot, src, sizeof(src));
     if (err == 0)
-        err = resolve(c, msg->connect.path, &droot, dst, sizeof(dst));
+        err = lookup_share(c, sshare, &sroot, src, &cp);
+    if (err == 0)
+        err = resolve(c, msg->connect.path, dshare, &droot, dst, sizeof(dst));
     if (err == 0 && sroot != droot)
         err = EXDEV;
-    if (err == 0)
-        err = lookup(c, sroot, src, &cp);
     if (err == 0) {
         int isdir = (cp.info.mode & SF_TYPE_MASK) == SF_TYPE_DIRECTORY;
         rc = sf_rename(c, sroot, src, dst, (isdir ? SF_RENAME_DIR : SF_RENAME_FILE) | SF_RENAME_REPLACE);
@@ -1081,6 +1154,66 @@ static int hg_openfd(resmgr_context_t *ctp, io_openfd_t *msg, RESMGR_OCB_T *o)
     return ENOTSUP;
 }
 
+/* statvfs() / df: the host volume that holds the share */
+static int hg_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *o)
+{
+    struct __msg_statvfs *st;
+    int status;
+
+    logv("devctl %s dcmd=0x%x nbytes=%u\n", GA(o)->hpath, (unsigned)msg->i.dcmd, (unsigned)msg->i.nbytes);
+    if ((status = iofunc_devctl_default(ctp, msg, (iofunc_ocb_t *)o)) != _RESMGR_DEFAULT)
+        return status;
+    if (msg->i.dcmd != DCMD_FSYS_STATVFS)
+        return ENOSYS;
+    if (msg->i.nbytes < sizeof(*st))
+        return EINVAL;
+    st = _DEVCTL_DATA(msg->i);
+    memset(st, 0, sizeof(*st));
+    snprintf(st->f_basetype, sizeof(st->f_basetype), "houseguest");
+    st->f_bsize = st->f_frsize = 4096;
+    st->f_namemax = 255;
+    st->f_flag = ST_NOSUID;
+    if (GA(o)->kind == K_TOP) {
+        st->f_flag |= ST_RDONLY;
+    } else {
+        sf_ctx_t *c = ctx_get();
+        sf_createparms_t cp;
+        sf_volinfo_t vi;
+        uint8_t vb[64];                /* the host wants room for its padded structure (40 bytes) */
+        uint32_t len = sizeof(vb), unit;
+        int rc;
+        if (c == NULL)
+            return ENOMEM;
+        memset(&cp, 0, sizeof(cp));
+        memset(vb, 0, sizeof(vb));
+        rc = sf_create(c, GA(o)->root, "/", SF_CF_DIRECTORY | SF_CF_ACT_OPEN_IF_EXISTS |
+                       SF_CF_ACT_FAIL_IF_NEW | SF_CF_ACCESS_READ, &cp);
+        if (rc >= 0 && cp.handle != SF_HANDLE_NIL) {
+            rc = sf_info(c, GA(o)->root, cp.handle, SF_INFO_GET | SF_INFO_VOLUME, vb, &len);
+            sf_close(c, GA(o)->root, cp.handle);
+        } else if (rc >= 0) {
+            rc = -102;
+        }
+        ctx_put(c);
+        memcpy(&vi, vb, sizeof(vi));
+        logv("statvfs %s -> %s total=%lld avail=%lld unit=%u\n", GA(o)->hpath, hg_rc_str(rc),
+             (long long)vi.total_bytes, (long long)vi.avail_bytes, vi.bytes_per_unit);
+        if (rc < 0)
+            return sf_errno(rc);
+        unit = vi.bytes_per_unit ? vi.bytes_per_unit : 4096;
+        st->f_bsize = st->f_frsize = unit;
+        st->f_blocks = (uint64_t)vi.total_bytes / unit;
+        st->f_bfree = st->f_bavail = (uint64_t)vi.avail_bytes / unit;
+        if (vi.max_component_len)
+            st->f_namemax = vi.max_component_len;
+        if (GA(o)->ro || vi.read_only)
+            st->f_flag |= ST_RDONLY;
+    }
+    memset(&msg->o, 0, sizeof(msg->o));
+    msg->o.nbytes = sizeof(*st);
+    return _RESMGR_PTR(ctp, &msg->o, sizeof(msg->o) + sizeof(*st));
+}
+
 /* OCBs the iofunc library makes on its own (mmap: the process manager keeps
  * the file open while it is mapped, and caches programs after they exit).
  * They hold no host handle, so Windows can still replace or delete the
@@ -1141,14 +1274,156 @@ static int hg_close(resmgr_context_t *ctp, void *reserved, RESMGR_OCB_T *o)
 
 /* ------------------------------------------------------------------ */
 
-static gp_ctx_t gp;               /* used by the main thread only */
+static gp_ctx_t gp;
 static int gp_ok;
+static pthread_mutex_t gp_lock = PTHREAD_MUTEX_INITIALIZER;
 static unsigned stats_seq;
+
+static void prop_set(const char *name, const char *v)
+{
+    pthread_mutex_lock(&gp_lock);
+    if (gp_ok)
+        gp_set(&gp, name, v);
+    pthread_mutex_unlock(&gp_lock);
+}
 
 static void set_status(const char *v)
 {
-    if (gp_ok)
-        gp_set(&gp, "/Houseguest/Status", v);
+    cur_status = v;
+    prop_set("/Houseguest/Status", v);
+}
+
+static void stats_text(char *st, size_t len)
+{
+    snprintf(st, len, "seq=%u irq=%u waits=%u slow=%u missed=%u use_irq=%d filter_rc=%d ctx=%u "
+             "unblocked=%u clock_diff_ms=%d clock_steps=%u clock_slews=%u",
+             stats_seq, dev.irq_count, dev.waits, dev.slow_waits, dev.missed_wakeups, dev.use_irq,
+             dev.filter_rc, ctx_total, unblocked_ops, clock_diff_ms, clock_steps, clock_slews);
+}
+
+/* ------------------------------------------------------------------ */
+/* clock and address                                                   */
+
+static int64_t realtime_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static void clock_sync(int first)
+{
+    uint64_t host_ms;
+    int64_t diff, ad;
+
+    if (hg_get_host_time(&dev, &host_ms) < 0)
+        return;
+    diff = (int64_t)host_ms - realtime_ms();      /* > 0: QNX is behind */
+    ad = diff < 0 ? -diff : diff;
+    clock_diff_ms = (int)diff;
+    if (ad >= (first ? 100 : 2000)) {
+        struct timespec ts = { (time_t)(host_ms / 1000), (long)(host_ms % 1000) * 1000000L };
+        if (clock_settime(CLOCK_REALTIME, &ts) == 0)
+            clock_steps++;
+        logv("clock: set to host time (was %lld ms off)\n", (long long)diff);
+    } else if (ad >= 20) {
+        struct _clockperiod per;
+        struct _clockadjust adj;
+        long inc;
+        if (ClockPeriod(CLOCK_REALTIME, NULL, &per, 0) == -1 || per.nsec < 10)
+            return;
+        inc = (long)(per.nsec / 10);
+        adj.tick_nsec_inc = diff > 0 ? inc : -inc;
+        adj.tick_count = (uint32_t)((ad * 1000000LL) / inc);
+        if (ClockAdjust(CLOCK_REALTIME, &adj, NULL) == 0)
+            clock_slews++;
+        logv("clock: slewing %lld ms over %u ticks\n", (long long)diff, (unsigned)adj.tick_count);
+    }
+}
+
+/* the first IPv4 address of an interface that is up (not loopback) */
+static void publish_ip(void)
+{
+    struct ifaddrs *ifa, *p;
+    char ip[64] = "";
+
+    if (getifaddrs(&ifa) != 0)
+        return;
+    for (p = ifa; p; p = p->ifa_next) {
+        if (p->ifa_addr == NULL || p->ifa_addr->sa_family != AF_INET ||
+            !(p->ifa_flags & IFF_UP) || (p->ifa_flags & IFF_LOOPBACK))
+            continue;
+        inet_ntop(AF_INET, &((struct sockaddr_in *)p->ifa_addr)->sin_addr, ip, sizeof(ip));
+        break;
+    }
+    freeifaddrs(ifa);
+    if (ip[0] && strcmp(ip, cur_ip) != 0) {
+        snprintf(cur_ip, sizeof(cur_ip), "%s", ip);
+        prop_set("/Houseguest/IP", ip);
+        logv("address %s\n", ip);
+    }
+}
+
+/* main() made the first check */
+static void *sync_thread(void *arg)
+{
+    for (;;) {
+        sleep(sync_sec ? sync_sec : 10);
+        if (sync_sec)
+            clock_sync(0);
+        publish_ip();                  /* DHCP may answer after we start */
+    }
+    return NULL;
+}
+
+/* ------------------------------------------------------------------ */
+/* /dev/houseguest: status text                                           */
+
+static iofunc_attr_t           status_attr;
+static resmgr_connect_funcs_t  s_cfuncs;
+static resmgr_io_funcs_t       s_ifuncs;
+
+static int status_read(resmgr_context_t *ctp, io_read_t *msg, RESMGR_OCB_T *ocb)
+{
+    iofunc_ocb_t *o = (iofunc_ocb_t *)ocb;    /* a plain OCB: only the iofunc part is ours */
+    char buf[1024], st[256], sh[400] = "";
+    size_t len, n, nbytes = (size_t)_IO_READ_GET_NBYTES(msg);
+    unsigned i;
+    int err, nonblock = 0;
+
+    if ((err = iofunc_read_verify(ctp, msg, o, &nonblock)) != EOK)
+        return err;
+    if ((msg->i.xtype & _IO_XTYPE_MASK) != _IO_XTYPE_NONE)
+        return ENOSYS;
+    pthread_mutex_lock(&share_lock);
+    for (i = 0; i < nshares; i++) {
+        size_t l = strlen(sh);
+        if (l + 70 < sizeof(sh))
+            snprintf(sh + l, sizeof(sh) - l, "%s%.60s%s", l ? " " : "", shares[i].name, shares[i].ro ? "(ro)" : "");
+    }
+    pthread_mutex_unlock(&share_lock);
+    stats_text(st, sizeof(st));
+    len = (size_t)snprintf(buf, sizeof(buf),
+                           "houseguestd %s\nstatus %s\nmount %s\nhost VirtualBox %u.%u.%u\n"
+                           "completions %s (irq %d)\nshares in use %s\naddress %s\n"
+                           "clock host-qnx %d ms (%s)\nstats %s\n",
+                           HG_VERSION, cur_status, mountpoint, dev.host_major, dev.host_minor,
+                           dev.host_build, dev.use_irq ? "by interrupt" : "by polling", dev.irq,
+                           sh[0] ? sh : "-", cur_ip[0] ? cur_ip : "-", clock_diff_ms,
+                           sync_sec ? "kept on host time" : "not synced", st);
+    if (len >= sizeof(buf))
+        len = sizeof(buf) - 1;
+    n = 0;
+    if ((size_t)o->offset < len) {
+        n = len - (size_t)o->offset;
+        if (n > nbytes)
+            n = nbytes;
+        if (resmgr_msgwrite(ctp, buf + o->offset, n, 0) == -1)
+            return errno;
+        o->offset += (off_t)n;
+    }
+    _IO_SET_READ_NBYTES(ctp, n);
+    return _RESMGR_NPARTS(0);
 }
 
 int main(int argc, char **argv)
@@ -1158,15 +1433,16 @@ int main(int argc, char **argv)
     thread_pool_attr_t tpa;
     thread_pool_t *tpp;
     sigset_t ss;
-    int foreground = 0, opt, rc, id, sig;
+    int foreground = 0, opt, rc, id, sid, sig;
 
-    while ((opt = getopt(argc, argv, "dvm:")) != -1) {
+    while ((opt = getopt(argc, argv, "dvt:m:")) != -1) {
         switch (opt) {
         case 'd': foreground = 1; break;
         case 'v': verbose = 1; foreground = 1; break;
+        case 't': sync_sec = (unsigned)strtoul(optarg, NULL, 10); break;
         case 'm': mountpoint = optarg; break;
         default:
-            fprintf(stderr, "usage: houseguestd [-d] [-v] [-m /host]\n");
+            fprintf(stderr, "usage: houseguestd [-d] [-v] [-t sec] [-m /host]\n");
             return 2;
         }
     }
@@ -1231,6 +1507,7 @@ int main(int argc, char **argv)
     ifuncs.chmod = hg_chmod;
     ifuncs.chown = hg_chown;
     ifuncs.openfd = hg_openfd;
+    ifuncs.devctl = hg_devctl;
     ifuncs.close_ocb = hg_close;
 
     iofunc_attr_init(&top_attr, S_IFDIR | 0555, NULL, NULL);
@@ -1243,6 +1520,13 @@ int main(int argc, char **argv)
         fprintf(stderr, "houseguestd: resmgr_attach %s: %s\n", mountpoint, strerror(errno));
         return 1;
     }
+    /* /dev/houseguest: default handlers, own read (plain OCBs, see status_read) */
+    iofunc_func_init(_RESMGR_CONNECT_NFUNCS, &s_cfuncs, _RESMGR_IO_NFUNCS, &s_ifuncs);
+    s_ifuncs.read = status_read;
+    iofunc_attr_init(&status_attr, S_IFREG | 0444, NULL, NULL);
+    sid = resmgr_attach(dpp, &rattr, "/dev/houseguest", _FTYPE_ANY, 0, &s_cfuncs, &s_ifuncs, &status_attr);
+    if (sid == -1)
+        fprintf(stderr, "houseguestd: /dev/houseguest: %s\n", strerror(errno));
 
     memset(&tpa, 0, sizeof(tpa));
     tpa.handle = dpp;
@@ -1266,9 +1550,16 @@ int main(int argc, char **argv)
     }
 
     gp_ok = gp_open(&gp, &dev) >= 0;
+    prop_set("/Houseguest/Version", HG_VERSION);
+    {
+        pthread_t t;
+        if (sync_sec)
+            clock_sync(1);             /* before "ready": programs started after us see host time */
+        publish_ip();
+        if (pthread_create(&t, NULL, sync_thread, NULL) == 0)
+            pthread_setname_np(t, "houseguest-sync");
+    }
     set_status("ready");
-    if (gp_ok)
-        gp_set(&gp, "/Houseguest/Version", HG_VERSION);
     fprintf(stderr, "houseguestd %s: %s ready (VirtualBox %u.%u.%u, irq %d%s)\n", HG_VERSION,
             mountpoint, dev.host_major, dev.host_minor, dev.host_build, dev.irq,
             dev.use_irq ? "" : ", polling");
@@ -1301,17 +1592,19 @@ int main(int argc, char **argv)
         if (sig != SIGHUP)
             break;
         stats_seq++;
-        snprintf(st, sizeof(st), "seq=%u irq=%u waits=%u slow=%u missed=%u use_irq=%d filter_rc=%d ctx=%u unblocked=%u",
-                 stats_seq, dev.irq_count, dev.waits, dev.slow_waits, dev.missed_wakeups, dev.use_irq,
-                 dev.filter_rc, ctx_total, unblocked_ops);
-        if (gp_ok)
-            gp_set(&gp, "/Houseguest/Stats", st);
+        stats_text(st, sizeof(st));
+        prop_set("/Houseguest/Stats", st);
         fprintf(stderr, "stats: %s\n", st);
     }
     resmgr_detach(dpp, id, _RESMGR_DETACH_ALL);
+    if (sid != -1)
+        resmgr_detach(dpp, sid, _RESMGR_DETACH_ALL);
     set_status("stopped");
+    pthread_mutex_lock(&gp_lock);
     if (gp_ok)
         gp_close(&gp);
+    gp_ok = 0;
+    pthread_mutex_unlock(&gp_lock);
     hg_hgcm_disconnect(&dev, sf_client);
     return 0;
 }

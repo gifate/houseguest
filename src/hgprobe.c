@@ -50,9 +50,13 @@ static int cmd_time(void)
     struct timespec ts;
     int rc;
 
-    if (report() < 0)
-        return 1;
+    /* report only if needed: while houseguestd runs the guest has reported already */
     rc = hg_get_host_time(&dev, &host_ms);
+    if (rc < 0) {
+        if (report() < 0)
+            return 1;
+        rc = hg_get_host_time(&dev, &host_ms);
+    }
     clock_gettime(CLOCK_REALTIME, &ts);
     if (rc < 0) {
         fprintf(stderr, "get host time: %s\n", hg_rc_str(rc));
