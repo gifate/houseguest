@@ -209,7 +209,10 @@ typedef struct hg_dev {
     pthread_cond_t  cond;
     int         use_irq;       /* completion by interrupt (else polling) */
     volatile unsigned irq_count;
-    volatile unsigned waits, slow_waits;   /* HGCM waits / waits that hit the fallback timer */
+    volatile unsigned waits;           /* HGCM requests that had to wait */
+    /* the 50 ms fallback timer fired: the host was still busy (slow) or the
+     * request was already done and the interrupt did not wake us (missed) */
+    volatile unsigned slow_waits, missed_wakeups;
     int         filter_rc;
     int         irq_attached;      /* 0 pending, 1 ok, -1 failed */
     unsigned    timeout_ms;

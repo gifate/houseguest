@@ -8,9 +8,13 @@
  *     /host/<share>/<path>      read / write / create / mkdir / rm / rename
  *
  * usage: houseguestd [-d] [-v] [-m /host]
- *     -d   stay in the foreground (default: become a daemon)
- *     -v   log each request to stderr
+ *     -d   stay in the foreground (default: print the ready line, then
+ *          become a daemon with stdin/stdout/stderr on /dev/null)
+ *     -v   log each request to stderr (implies -d)
  *     -m   mount point (default /host)
+ *
+ * SIGHUP publishes counters in the guest property /Houseguest/Stats (and on
+ * stderr); SIGTERM or SIGINT detach /host and set /Houseguest/Status to stopped.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -67,10 +71,9 @@ typedef struct hg_ocb {
     iofunc_ocb_t  o;          /* must be first */
     uint64_t      handle;     /* host handle, SF_HANDLE_NIL if none */
     int           append;
-    hg_dent_t    *dents;      /* directory snapshot (filled on first read) */
+    hg_dent_t    *dents;      /* directory snapshot (taken on the read at offset 0) */
     unsigned      ndents;
     int           dents_ok;
-    int           listed;     /* host handle already enumerated once */
     int           lazy;       /* no lasting host handle: open per read (mmap OCBs) */
 } hg_ocb_t;
 
@@ -340,10 +343,11 @@ static int add_dent(hg_ocb_t *o, unsigned *cap, const char *name, size_t nl, ino
     return 0;
 }
 
-/* take a snapshot of the directory (host keeps the enumeration state per handle) */
+/* take a snapshot of the whole directory (the host keeps the enumeration state per handle) */
 static int load_dents(sf_ctx_t *c, hg_ocb_t *o)
 {
     unsigned cap = 0;
+    uint64_t h;
     int rc, err;
 
     free_dents(o);
@@ -365,29 +369,29 @@ static int load_dents(sf_ctx_t *c, hg_ocb_t *o)
         o->dents_ok = 1;
         return 0;
     }
-    if (o->handle == SF_HANDLE_NIL)
-        return EBADF;
-    if (o->listed) {
-        /* the host keeps one enumeration per handle: rewinddir needs a new handle */
+    /* The host directory is open only while it is listed: Windows cannot
+     * remove a directory someone holds open (rm -r keeps it open while it
+     * removes it). A new handle also gives a fresh enumeration (rewinddir). */
+    {
         sf_createparms_t cp;
         memset(&cp, 0, sizeof(cp));
-        sf_close(c, GA(o)->root, o->handle);
-        o->handle = SF_HANDLE_NIL;
         rc = sf_create(c, GA(o)->root, GA(o)->hpath, SF_CF_DIRECTORY | SF_CF_ACT_OPEN_IF_EXISTS |
                        SF_CF_ACT_FAIL_IF_NEW | SF_CF_ACCESS_READ, &cp);
         if (rc < 0 || cp.handle == SF_HANDLE_NIL)
             return rc < 0 ? sf_errno(rc) : ENOENT;
-        o->handle = cp.handle;
+        h = cp.handle;
     }
-    o->listed = 1;
+    err = 0;
     for (;;) {
         uint32_t len = 128 * 1024, resume = 0, count = 0, k;
         uint8_t *p;
-        rc = sf_list(c, GA(o)->root, o->handle, &len, &resume, &count);
+        rc = sf_list(c, GA(o)->root, h, &len, &resume, &count);
         if (rc == -201)           /* VERR_NO_MORE_FILES */
             break;
-        if (rc < 0)
-            return sf_errno(rc);
+        if (rc < 0) {
+            err = sf_errno(rc);
+            break;
+        }
         p = sf_data(c);
         for (k = 0; k < count; k++) {
             sf_dirinfo_t *d = (sf_dirinfo_t *)p;
@@ -397,12 +401,15 @@ static int load_dents(sf_ctx_t *c, hg_ocb_t *o)
             err = add_dent(o, &cap, d->name.utf8, d->name.length,
                            path_ino(GA(o)->root, full), host_mode(d->info.mode));
             if (err)
-                return err;
+                break;
             p += SF_DIRINFO_NAME_OFF + d->name.size;
         }
-        if (count == 0)
+        if (err || count == 0)
             break;
     }
+    sf_close(c, GA(o)->root, h);
+    if (err)
+        return err;
     o->dents_ok = 1;
     return 0;
 }
@@ -495,8 +502,12 @@ static int do_open(resmgr_context_t *ctp, io_open_t *msg, sf_ctx_t *c)
         goto fail;
     }
     if (err == ENOENT && cp.result != SF_PATH_NOT_FOUND && (ioflag & O_CREAT)) {
-        /* create a new file */
-        uint32_t fl = SF_CF_ACT_CREATE_IF_NEW | SF_CF_ACT_FAIL_IF_EXISTS | SF_CF_ACCESS_ATTR_READWRITE;
+        /* create a new file. Without O_EXCL another process may create it
+         * between our lookup and this call: then open (or truncate) it. */
+        uint32_t fl = SF_CF_ACT_CREATE_IF_NEW | SF_CF_ACCESS_ATTR_READWRITE;
+        fl |= (ioflag & O_EXCL) ? SF_CF_ACT_FAIL_IF_EXISTS
+            : ((ioflag & O_TRUNC) && (acc & _IO_FLAG_WR)) ? SF_CF_ACT_OVERWRITE_IF_EXISTS
+            : SF_CF_ACT_OPEN_IF_EXISTS;
         fl |= (acc & _IO_FLAG_WR) ? ((acc & _IO_FLAG_RD) ? SF_CF_ACCESS_READWRITE : SF_CF_ACCESS_WRITE)
                                   : SF_CF_ACCESS_READ;
         if (ioflag & O_APPEND)
@@ -527,20 +538,11 @@ static int do_open(resmgr_context_t *ctp, io_open_t *msg, sf_ctx_t *c)
     fill_attr(&GA(o)->a, root, rest, &cp.info);
 
     if (S_ISDIR(GA(o)->a.mode)) {
+        /* no lasting host handle: the listing opens and closes one (load_dents) */
         GA(o)->kind = K_DIR;
         if (acc & _IO_FLAG_WR) {
             err = EISDIR;
             goto fail;
-        }
-        if (acc & _IO_FLAG_RD) {
-            memset(&cp, 0, sizeof(cp));
-            rc = sf_create(c, root, rest, SF_CF_DIRECTORY | SF_CF_ACT_OPEN_IF_EXISTS |
-                           SF_CF_ACT_FAIL_IF_NEW | SF_CF_ACCESS_READ, &cp);
-            if (rc < 0 || cp.handle == SF_HANDLE_NIL) {
-                err = rc < 0 ? sf_errno(rc) : ENOENT;
-                goto fail;
-            }
-            o->handle = cp.handle;
         }
     } else {
         GA(o)->kind = K_FILE;
@@ -746,15 +748,19 @@ static int read_dir(resmgr_context_t *ctp, io_read_t *msg, hg_ocb_t *o, sf_ctx_t
          (unsigned)(idx - o->o.offset), used);
     if (used == 0 && (size_t)idx < o->ndents)
         return EMSGSIZE;          /* buffer too small for one entry */
+    /* copy now: the reply is sent after we return, and by then another
+     * thread may already be using this scratch buffer */
+    if (used > 0 && resmgr_msgwrite(ctp, buf, used, 0) == -1)
+        return errno;
     o->o.offset = idx;
     _IO_SET_READ_NBYTES(ctp, used);
-    return _RESMGR_PTR(ctp, buf, used);
+    return _RESMGR_NPARTS(0);
 }
 
 static int hg_read(resmgr_context_t *ctp, io_read_t *msg, RESMGR_OCB_T *o)
 {
     sf_ctx_t *c;
-    size_t nbytes = msg->i.nbytes, done = 0;
+    size_t nbytes = (size_t)_IO_READ_GET_NBYTES(msg), done = 0;   /* read64 carries the high bits */
     uint32_t xtype = msg->i.xtype & _IO_XTYPE_MASK;
     uint64_t h;
     off64_t off;
@@ -868,8 +874,11 @@ static int hg_write(resmgr_context_t *ctp, io_write_t *msg, RESMGR_OCB_T *o)
         uint32_t put = want;
         int rc;
         if (resmgr_msgget(ctp, sf_data(c), want, hdr + done) != (ssize_t)want) {
-            ctx_put(c);
-            return done ? EOK : EFAULT;
+            if (done == 0) {
+                ctx_put(c);
+                return EFAULT;
+            }
+            break;                 /* report the bytes already written */
         }
         rc = sf_write(c, GA(o)->root, o->handle, (uint64_t)off + done, &put);
         if (rc < 0) {
@@ -1089,7 +1098,8 @@ static hg_ocb_t *hg_ocb_calloc(resmgr_context_t *ctp, iofunc_attr_t *attr)
     return o;
 }
 
-static void hg_ocb_free(hg_ocb_t *o)
+/* close the host handle; uses the attribute, so call it while this OCB still holds it */
+static void hg_ocb_release(hg_ocb_t *o)
 {
     if (o->handle != SF_HANDLE_NIL) {
         sf_ctx_t *c = ctx_get();
@@ -1100,6 +1110,11 @@ static void hg_ocb_free(hg_ocb_t *o)
         o->handle = SF_HANDLE_NIL;
     }
     free_dents(o);
+}
+
+static void hg_ocb_free(hg_ocb_t *o)
+{
+    hg_ocb_release(o);
     free(o);
 }
 
@@ -1108,11 +1123,15 @@ static int hg_close(resmgr_context_t *ctp, void *reserved, RESMGR_OCB_T *o)
     hg_attr_t *at = GA(o);
     int last;
 
+    /* Two OCBs can share one attribute (a program's own open and the
+     * process manager's mmap open) and close at the same time: finish with
+     * the attribute before detaching, since the other close may free it. */
+    hg_ocb_release(o);
     iofunc_attr_lock(&at->a);
     iofunc_ocb_detach(ctp, (iofunc_ocb_t *)o);
     last = (at->a.count == 0);
     iofunc_attr_unlock(&at->a);
-    hg_ocb_free(o);
+    free(o);
     if (last) {
         free(at->hpath);
         free(at);
@@ -1122,8 +1141,9 @@ static int hg_close(resmgr_context_t *ctp, void *reserved, RESMGR_OCB_T *o)
 
 /* ------------------------------------------------------------------ */
 
-static gp_ctx_t gp;
+static gp_ctx_t gp;               /* used by the main thread only */
 static int gp_ok;
+static unsigned stats_seq;
 
 static void set_status(const char *v)
 {
@@ -1150,6 +1170,16 @@ int main(int argc, char **argv)
             return 2;
         }
     }
+
+    /* Before any thread exists, so that every thread inherits the mask and
+     * these signals reach only the sigwait() below. A daemon's stderr may be
+     * a closed pipe: writes must fail, not kill us. */
+    sigemptyset(&ss);
+    sigaddset(&ss, SIGTERM);
+    sigaddset(&ss, SIGINT);
+    sigaddset(&ss, SIGHUP);
+    pthread_sigmask(SIG_BLOCK, &ss, NULL);
+    signal(SIGPIPE, SIG_IGN);
 
     if (hg_dev_open(&dev, 1) != 0)
         return 1;
@@ -1214,17 +1244,6 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    sigemptyset(&ss);
-    sigaddset(&ss, SIGTERM);
-    sigaddset(&ss, SIGINT);
-    sigaddset(&ss, SIGHUP);
-    pthread_sigmask(SIG_BLOCK, &ss, NULL);
-
-    if (!foreground && procmgr_daemon(EXIT_SUCCESS, PROCMGR_DAEMON_NOCLOSE | PROCMGR_DAEMON_NODEVNULL) == -1) {
-        perror("procmgr_daemon");
-        return 1;
-    }
-
     memset(&tpa, 0, sizeof(tpa));
     tpa.handle = dpp;
     tpa.context_alloc = dispatch_context_alloc;
@@ -1254,14 +1273,40 @@ int main(int argc, char **argv)
             mountpoint, dev.host_major, dev.host_minor, dev.host_build, dev.irq,
             dev.use_irq ? "" : ", polling");
 
+    if (!foreground) {
+        /* Hand the shell back: the caller sees us exit, and nothing of ours
+         * keeps its terminal or ssh pipe open. procmgr_daemon() does not fork,
+         * so the threads started above keep running. Our other descriptors
+         * (PCI, VMMDev) are kept; only 0-2 move to /dev/null. */
+        int nul;
+        if (procmgr_daemon(EXIT_SUCCESS, PROCMGR_DAEMON_NOCLOSE | PROCMGR_DAEMON_NODEVNULL) == -1) {
+            perror("procmgr_daemon");
+            set_status("stopped");
+            return 1;
+        }
+        nul = open("/dev/null", O_RDWR);
+        if (nul >= 0) {
+            dup2(nul, STDIN_FILENO);
+            dup2(nul, STDOUT_FILENO);
+            dup2(nul, STDERR_FILENO);
+            if (nul > STDERR_FILENO)
+                close(nul);
+        }
+    }
+
     for (;;) {
+        char st[256];
         if (sigwait(&ss, &sig) != 0)
             continue;
         if (sig != SIGHUP)
             break;
-        fprintf(stderr, "stats: irq=%u waits=%u slow=%u use_irq=%d filter_rc=%d ctx=%u unblocked=%u\n",
-                dev.irq_count, dev.waits, dev.slow_waits, dev.use_irq, dev.filter_rc, ctx_total,
-                unblocked_ops);
+        stats_seq++;
+        snprintf(st, sizeof(st), "seq=%u irq=%u waits=%u slow=%u missed=%u use_irq=%d filter_rc=%d ctx=%u unblocked=%u",
+                 stats_seq, dev.irq_count, dev.waits, dev.slow_waits, dev.missed_wakeups, dev.use_irq,
+                 dev.filter_rc, ctx_total, unblocked_ops);
+        if (gp_ok)
+            gp_set(&gp, "/Houseguest/Stats", st);
+        fprintf(stderr, "stats: %s\n", st);
     }
     resmgr_detach(dpp, id, _RESMGR_DETACH_ALL);
     set_status("stopped");

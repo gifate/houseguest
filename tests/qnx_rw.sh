@@ -1,8 +1,10 @@
 #!/bin/sh
 # Guest side of the Houseguest read/write tests (driven by tests/run_rw.ps1).
-# usage: qnx_rw.sh h2g|g2h|exec|sigint|alive
+# usage: qnx_rw.sh h2g|g2h|chunk|mv|rmr|exec|sigint|alive
+# Every result is a "PASS ..." or "FAIL ..." line ("HASH"/"BACK" lines are checked on the host).
 S=/host/hgtest/gw-test
 SIZES="0 1 4095 4096 4097 1048576 67108864"
+B=/data/home/root
 
 case "$1" in
 h2g)
@@ -28,6 +30,40 @@ g2h)
         rm -f $f
     done
     ;;
+chunk)
+    # one write() and one read() call around the 512 KB transfer chunk of houseguestd
+    mkdir -p $S/g2h
+    for n in 524287 524288 524289 1000000 1048577; do
+        openssl rand -out /tmp/r_$n $n
+        dd if=/tmp/r_$n of=$S/g2h/c_$n.bin bs=$n count=1 2>/dev/null
+        dd if=$S/g2h/c_$n.bin of=/tmp/b_$n bs=2000000 count=1 2>/dev/null
+        set -- $(openssl dgst -sha256 -r /tmp/r_$n); a=$1
+        set -- $(openssl dgst -sha256 -r /tmp/b_$n); b=$1
+        echo "HASH c_$n.bin $a"
+        if [ "$a" = "$b" ]; then echo "PASS one read() of $n bytes returns what one write() stored"
+        else echo "FAIL one read() of $n bytes differs from the write"; fi
+        rm -f /tmp/r_$n /tmp/b_$n
+    done
+    ;;
+mv)
+    # rename across resource managers: mv falls back to copy + unlink
+    want="moved $$"
+    echo "$want" > /tmp/mv_src
+    if mv /tmp/mv_src $S/mv_dst && [ ! -e /tmp/mv_src ] && [ "$(cat $S/mv_dst)" = "$want" ]; then echo "PASS mv /tmp -> /host"
+    else echo "FAIL mv /tmp -> /host"; fi
+    if mv $S/mv_dst /tmp/mv_back && [ ! -e $S/mv_dst ] && [ "$(cat /tmp/mv_back)" = "$want" ]; then echo "PASS mv /host -> /tmp"
+    else echo "FAIL mv /host -> /tmp"; fi
+    rm -f /tmp/mv_src /tmp/mv_back
+    ;;
+rmr)
+    # rm -r keeps each directory open while it removes it (Windows refuses to remove an open directory)
+    for flag in -r -rf; do
+        d=$S/rmtree$flag
+        mkdir -p "$d/sub/deeper" && echo a > "$d/f1" && echo b > "$d/sub/f2" && echo c > "$d/sub/deeper/f3"
+        if rm $flag "$d" 2>/tmp/rm.err && [ ! -e "$d" ]; then echo "PASS rm $flag removes a directory tree"
+        else echo "FAIL rm $flag: $(head -2 /tmp/rm.err | tr '\n' ' ')"; rmdir "$d/sub/deeper" "$d/sub" "$d" 2>/dev/null; fi
+    done
+    ;;
 exec)
     # run a program straight from the share (built on Windows, no copy)
     chmod +x $S/bin/hgprobe 2>/dev/null
@@ -39,18 +75,21 @@ exec)
     ;;
 sigint)
     # one 256 MB read(), interrupted with SIGINT while houseguestd is copying
-    # (a 256 MB read takes about 0.2 s here; the signal comes at 0.05 s)
+    # (a 256 MB read takes about 0.2 s here; the signal comes at 20 ms).
+    # The host compares houseguestd's "unblocked" count before and after.
     big=$S/h2g/big256.bin
-    stats() { slay -s SIGHUP houseguestd; sleep 0.2; l=$(grep '^stats:' /tmp/gw.log | tail -1); echo ${l##*unblocked=}; }
-    before=$(stats)
-    /data/home/root/hgtest sigint $big
-    after=$(stats)
-    if [ -n "$after" ] && [ "$after" -gt "${before:-0}" ]; then echo "PASS the read was cut short inside houseguestd (unblocked $before -> $after)"
-    else echo "FAIL the signal did not reach houseguestd mid-read (unblocked $before -> $after)"; fi
+    $B/hgtest sigint $big
     if ls $S > /dev/null 2>&1 && head -c 4 $big > /dev/null; then echo "PASS houseguestd still serves after SIGINT"
     else echo "FAIL houseguestd stopped serving after SIGINT"; fi
     ;;
 alive)
-    pidin -p houseguestd -f a > /dev/null 2>&1 && echo "PASS houseguestd alive" || echo "FAIL houseguestd not running"
+    # pidin exits 0 even for a process that does not exist: count its lines and use /host once
+    n=$(pidin -p houseguestd -f aN 2>/dev/null | grep -c houseguestd)
+    if [ "${n:-0}" -ge 1 ] && ls /host/hgtest > /dev/null 2>&1; then echo "PASS houseguestd alive ($n threads) and /host answers${2:+ ($2)}"
+    else echo "FAIL houseguestd not running or /host not answering (threads: ${n:-0})${2:+ ($2)}"; fi
+    ;;
+*)
+    echo "FAIL qnx_rw.sh: unknown step '$1'"
     ;;
 esac
+exit 0

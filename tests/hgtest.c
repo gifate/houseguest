@@ -7,6 +7,9 @@
  *   hgtest errno DIR RO_DIR     error numbers (RO_DIR = a read-only share)
  *   hgtest names DIR            spaces, Japanese, 1,000 files
  *   hgtest parallel DIR N MB    N threads, each writes and reads back MB megabytes
+ *   hgtest off64 FILE           offsets past 4 GB (FILE: sparse 5 GB, "MARK4G+123" at 4 GB + 123)
+ *   hgtest read4g FILE          one read() asking for exactly 4 GB from a small FILE
+ *   hgtest sigint FILE          SIGINT 20 ms into one big read()
  *
  * Prints "PASS ..." / "FAIL ..." lines; exit status = number of failures.
  */
@@ -341,6 +344,54 @@ static int cmd_parallel(const char *dir, unsigned n, unsigned mb)
     return 0;
 }
 
+/* positions past 4 GB; the host checks the bytes written at 4097 MB */
+static int cmd_off64(const char *file)
+{
+    const off_t at = 4294967296LL + 123, wat = 4097LL << 20;
+    char got[16];
+    struct stat st;
+    ssize_t r;
+    int fd = open(file, O_RDWR);
+
+    CHECK(fd >= 0 && fstat(fd, &st) == 0 && st.st_size == (5LL << 30),
+          "a 5 GB file shows its size (%lld)", fd >= 0 ? (long long)st.st_size : -1LL);
+    if (fd < 0)
+        return 0;
+    memset(got, 0, sizeof(got));
+    r = pread(fd, got, 10, at);
+    CHECK(r == 10 && memcmp(got, "MARK4G+123", 10) == 0, "pread at 4 GB + 123 (%zd bytes '%.10s')", r, got);
+    memset(got, 0, sizeof(got));
+    r = pwrite(fd, "QNX@4097MB", 10, wat);
+    CHECK(r == 10 && pread(fd, got, 10, wat) == 10 && memcmp(got, "QNX@4097MB", 10) == 0,
+          "pwrite at 4097 MB reads back");
+    memset(got, 0, sizeof(got));
+    CHECK(lseek(fd, at, SEEK_SET) == at && read(fd, got, 10) == 10 && memcmp(got, "MARK4G+123", 10) == 0 &&
+          lseek(fd, 0, SEEK_CUR) == at + 10, "lseek past 4 GB, then read() moves the offset");
+    close(fd);
+    return 0;
+}
+
+/* read() of exactly 4 GB: the size must not be cut to its low 32 bits (= 0) */
+static int cmd_read4g(const char *file)
+{
+    struct stat st;
+    char *buf = malloc(4096);
+    int fd = open(file, O_RDONLY);
+    ssize_t r = -1;
+    int e = 0;
+
+    if (fd >= 0 && buf && fstat(fd, &st) == 0 && st.st_size > 0 && st.st_size <= 4096) {
+        r = read(fd, buf, (size_t)1 << 32);
+        e = errno;
+    }
+    CHECK(r == (ssize_t)st.st_size, "read() asking for 4 GB returns the whole %lld-byte file (%zd%s%s)",
+          (long long)st.st_size, r, r < 0 ? ", " : "", r < 0 ? strerror(e) : "");
+    if (fd >= 0)
+        close(fd);
+    free(buf);
+    return 0;
+}
+
 static void on_sigint(int s) { (void)s; }
 
 /* one big read(), SIGINT 20 ms after it starts: it must come back short */
@@ -407,10 +458,14 @@ int main(int argc, char **argv)
     }
     else if (argc >= 3 && strcmp(argv[1], "sigint") == 0)
         cmd_sigint(argv[2]);
+    else if (argc >= 3 && strcmp(argv[1], "off64") == 0)
+        cmd_off64(argv[2]);
+    else if (argc >= 3 && strcmp(argv[1], "read4g") == 0)
+        cmd_read4g(argv[2]);
     else if (argc >= 5 && strcmp(argv[1], "parallel") == 0)
         cmd_parallel(argv[2], (unsigned)atoi(argv[3]), (unsigned)atoi(argv[4]));
     else {
-        fprintf(stderr, "usage: hgtest sweep|ops|errno|names|parallel DIR ...\n");
+        fprintf(stderr, "usage: hgtest sweep|ops|errno|names|parallel DIR ... | off64|read4g|sigint FILE\n");
         return 2;
     }
     return fails;

@@ -333,8 +333,13 @@ static int hgcm_wait(hg_dev_t *dev, volatile hg_hgcm_hdr_t *h, uint64_t pa)
                 ts.tv_sec++;
                 ts.tv_nsec -= 1000000000L;
             }
-            if (pthread_cond_timedwait(&dev->cond, &dev->lock, &ts) == ETIMEDOUT)
-                dev->slow_waits++;
+            if (pthread_cond_timedwait(&dev->cond, &dev->lock, &ts) == ETIMEDOUT) {
+                __sync_synchronize();
+                if (h->flags & HG_HGCM_REQ_DONE)
+                    dev->missed_wakeups++;
+                else
+                    dev->slow_waits++;
+            }
         }
         pthread_mutex_unlock(&dev->lock);
     } else {

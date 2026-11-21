@@ -1,9 +1,10 @@
 ﻿# "Build on Windows, run on QNX" cycle: put a program in the share, run it from /host,
 # replace it on Windows with a different program, run again, delete it on Windows.
+param([string]$Share = "C:\Users\you\qnxvm\share-test")
 $ErrorActionPreference = "Stop"
 $q = "C:\Users\you\qnxvm\ssh-helper.ps1"
 $root = Split-Path $PSScriptRoot -Parent
-$dst = "C:\Users\you\qnxvm\share-test\cycle_app"
+$dst = Join-Path $Share "cycle_app"
 Copy-Item (Join-Path $root "out\hgprobe") $dst -Force
 $a = & $q '/host/hgtest/cycle_app 2>&1 | head -1'
 if ($a -match 'usage: hgprobe') { "PASS run 1 (hgprobe)" } else { "FAIL run 1: $a" }
