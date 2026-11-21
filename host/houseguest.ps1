@@ -1,95 +1,150 @@
-# houseguest - Windows side of Houseguest (shared folders and guest services for QNX 8.0 on VirtualBox)
-# Windows PowerShell 5.1. SPDX-License-Identifier: MIT
+# houseguest - Windows side of Houseguest (shared folders, clock and a run command for QNX 8.0 guests
+# on VirtualBox). Windows PowerShell 5.1, called through houseguest.cmd. SPDX-License-Identifier: MIT
 #
-#   houseguest up [folder] [-Name share]       start the VM if needed, share the folder (default: here),
-#                                           wait for houseguestd, check that QNX sees the folder
-#   houseguest run <file> [args...]            run a program that sits in a shared folder, on QNX (no copy)
-#   houseguest sh "<command>"                  run a shell command on QNX
-#   houseguest status                          houseguestd's state (exit 0 only if it answers)
-#   houseguest share <folder> [-Name share] [-ReadOnly]   share another folder while the VM runs
-#   houseguest unshare <share>
-#   houseguest restart                         restart houseguestd on QNX
-#   houseguest image <mkqnximage dir>          put houseguestd into a mkqnximage VirtualBox image
-#                                           (then rebuild its system partition: mkqnximage --build=s)
+#   houseguest setup <mkqnximage dir> [--yes]  build houseguestd, put it into that VM image and rebuild
+#                                              the image's system partition (it then starts at boot)
+#   houseguest share add <name> <folder> [--readonly] | share rm <name> | share list
+#                                              folders QNX sees as /host/<name> (kept in the settings)
+#   houseguest up                              start the VM (no window), share the folders, wait for
+#                                              houseguestd, check that QNX sees every folder
+#   houseguest run [--] <command...>           run a command on QNX; inside a shared folder it runs in
+#                                              the same place under /host; returns its exit status
+#   houseguest sh [command]                    a shell on QNX (ssh)
+#   houseguest status [--json]                 VM, houseguestd, shares, address, QNX version, clock
+#   houseguest doctor                          check VirtualBox, the VM, its network, the SDP, the key
 #   houseguest down                            shut the VM down
+#   houseguest test                            run the test scripts
+#   houseguest restart                         restart houseguestd on QNX
 #
-# Settings (environment variables): HOUSEGUEST_VM (VM name, default qnxvm), HOUSEGUEST_KEY (ssh private key,
-# default %USERPROFILE%\.ssh\id_ed25519, the key given to mkqnximage --ssh-ident), HOUSEGUEST_USER (default
-# root), HOUSEGUEST_SSH_OPTS (more ssh options). The VM's address comes from houseguestd (/Houseguest/IP).
+# Settings: %USERPROFILE%\.houseguest\settings.json; environment variables HOUSEGUEST_VM, HOUSEGUEST_KEY,
+# HOUSEGUEST_USER, HOUSEGUEST_SSH_OPTS, QNX_SDP win over it (see common.ps1).
 $ErrorActionPreference = "Continue"
+try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }   # QNX writes UTF-8 (Japanese file names, output)
 . (Join-Path $PSScriptRoot "common.ps1")
 $Vm = $HgVm
 $vb = $HgVBox
 $repo = Split-Path $PSScriptRoot -Parent
 
 function Stop-Houseguest([string]$msg, [int]$code = 1) { [Console]::Error.WriteLine("houseguest: $msg"); exit $code }
-
 function Get-Prop([string]$name) { return Get-HgProp $name }
 
-function Test-Running {
-    $info = @(& $vb showvminfo $Vm --machinereadable)
-    if ($LASTEXITCODE -ne 0) { Stop-Houseguest "VirtualBox has no VM named '$Vm' (set HOUSEGUEST_VM)" }
-    return [bool]($info -match '^VMState="running"')
+function Test-VBox { return (Test-Path $vb) }
+function Get-VmState {
+    $info = @(& $vb showvminfo $Vm --machinereadable 2>$null)
+    if ($LASTEXITCODE -ne 0) { return $null }
+    foreach ($l in $info) { if ($l -match '^VMState="(.*)"$') { return $Matches[1] } }
+    return "unknown"
 }
+function Test-Running { return (Get-VmState) -eq "running" }
 
-function Get-Shares { Get-HgShares }
-
-function Get-SshArgs([string]$ip) {
+function Get-SshArgs([string]$ip, [switch]$Tty) {
     if (-not (Test-Path $HgKey)) { Stop-Houseguest "no ssh key at $HgKey (set HOUSEGUEST_KEY)" }
-    return (Get-HgSshOpts) + @("$HgUser@$ip")
+    $a = Get-HgSshOpts
+    if ($Tty) { $a += "-t" }
+    return $a + @("$HgUser@$ip")
 }
-
 function Get-Ip {
     $ip = Get-HgIp
     if (-not $ip) { Stop-Houseguest "no address from houseguestd yet (is it running? try: houseguest status)" }
     return $ip
 }
-
 function ConvertTo-ShQuote([string]$s) { return "'" + ($s -replace "'", "'\''") + "'" }
 
-# wait for houseguestd to say ready and give its address
+# wait until houseguestd says ready (the property dies with every VM reset, so an old value cannot fool us)
 function Wait-Ready([int]$seconds) {
     for ($i = 0; $i -lt $seconds; $i++) {
-        $st = Get-Prop "/Houseguest/Status"; $ip = Get-Prop "/Houseguest/IP"
-        if ($st -eq "ready" -and $ip) { return $ip }
+        if ((Get-Prop "/Houseguest/Ready") -eq "1" -and (Get-HgIp)) { return $true }
         Start-Sleep -Seconds 1
     }
-    Stop-Houseguest "houseguestd did not report ready within $seconds s (status: $st)"
+    return $false
 }
 
-# the status property stays "ready" if houseguestd was killed: ask QNX itself
-function Test-Answers([string]$share) {
-    $path = if ($share) { "/host/$share" } else { "/host" }
+# the property can be left over (houseguestd killed): ask QNX itself
+function Test-Answers([string]$path) {
     $a = Get-SshArgs (Get-Ip)
-    $out = @(& ssh.exe @a "ls $(ConvertTo-ShQuote $path) > /dev/null && echo houseguest-ok")
+    $out = @(& ssh.exe @a "ls $(ConvertTo-ShQuote $path) > /dev/null && echo houseguest-ok" 2>$null)
     return [bool]($out -contains 'houseguest-ok')
 }
 
-function Add-Share([string]$folder, [string]$name, [bool]$ro) {
-    $folder = (Resolve-Path -LiteralPath $folder).ProviderPath.TrimEnd('\')
-    if (-not $name) { $name = (Split-Path $folder -Leaf) -replace '[^A-Za-z0-9_.-]', '_' }
-    $same = Get-Shares | Where-Object { $_.Name -eq $name }
-    if ($same) {
-        if (@($same | Where-Object { $_.Path.TrimEnd('\') -eq $folder }).Count -gt 0) { return $name }
-        Stop-Houseguest "a share named '$name' already points to $(@($same)[0].Path) (use -Name)"
-    }
-    $a = @("sharedfolder", "add", $Vm, "--name", $name, "--hostpath", $folder, "--transient")
-    if ($ro) { $a += "--readonly" }
-    & $vb @a
-    if ($LASTEXITCODE -ne 0) { Stop-Houseguest "could not share $folder" }
-    return $name
+# right after boot sshd may still be starting: ask again for a while
+function Wait-Answers([string]$path, [int]$seconds) {
+    for ($i = 0; $i -lt $seconds; $i += 2) { if (Test-Answers $path) { return $true }; Start-Sleep -Seconds 2 }
+    return $false
 }
 
-function Split-Options([object[]]$list) {
-    $o = @{ Name = $null; ReadOnly = $false; Rest = @() }
-    for ($i = 0; $i -lt $list.Count; $i++) {
-        switch -Regex ($list[$i]) {
-            '^-Name$' { $o.Name = $list[++$i] }
-            '^-ReadOnly$' { $o.ReadOnly = $true }
-            default { $o.Rest += $list[$i] }
-        }
+function Get-Shares { Get-HgShares }
+
+# share a folder with the running VM for this run (houseguestd picks it up without a restart)
+function Add-LiveShare([string]$name, [string]$path, [bool]$ro) {
+    $same = @(Get-Shares | Where-Object { $_.Name -eq $name })
+    if ($same.Count -gt 0) {
+        if ($same[0].Path.TrimEnd('\') -eq $path.TrimEnd('\')) { return }
+        & $vb sharedfolder remove $Vm --name $name --transient 2>$null | Out-Null
     }
-    return $o
+    $a = @("sharedfolder", "add", $Vm, "--name", $name, "--hostpath", $path, "--transient")
+    if ($ro) { $a += "--readonly" }
+    & $vb @a
+    if ($LASTEXITCODE -ne 0) { Stop-Houseguest "could not share $path as $name" }
+}
+
+# C:\work\app -> /host/work/app when C:\work is shared as "work"
+function Get-QnxPath([string]$winPath) {
+    $full = [IO.Path]::GetFullPath($winPath).TrimEnd('\')
+    $hit = Get-Shares | Where-Object { $p = $_.Path.TrimEnd('\'); $full -eq $p -or $full.StartsWith($p + '\', [StringComparison]::OrdinalIgnoreCase) } |
+           Sort-Object { $_.Path.Length } -Descending | Select-Object -First 1
+    if (-not $hit) { return $null }
+    $rel = $full.Substring($hit.Path.TrimEnd('\').Length).TrimStart('\') -replace '\\', '/'
+    if ($rel) { return "/host/$($hit.Name)/$rel" }
+    return "/host/$($hit.Name)"
+}
+
+function Get-ClockDiff {
+    $a = Get-SshArgs (Get-Ip)
+    $o = (@(& ssh.exe @a "grep '^clock ' /dev/houseguest" 2>$null) -join ' ')
+    if ($o -match 'clock host-qnx (-?\d+) ms') { return [int]$Matches[1] }
+    return $null
+}
+
+function Test-OddPath([string]$p) { return ($p -match ' ') -or ($p -match '[^\x00-\x7F]') }
+
+function Find-Sdp {
+    if ($env:QNX_HOST -and $env:QNX_TARGET) { return "env" }
+    $d = if ($env:QNX_SDP) { $env:QNX_SDP } else { $HgSettings.sdp }
+    if ($d -and (Test-Path (Join-Path $d "qnxsdp-env.bat"))) { return $d }
+    return $null
+}
+
+# run a command in the SDP environment with VirtualBox on PATH (one .bat: %PATH% must expand after the SDP set it)
+function Invoke-InSdp([string]$dir, [string]$cmdline) {
+    $sdp = Find-Sdp
+    if (-not $sdp) { Stop-Houseguest "QNX SDP 8.0 not found: run qnxsdp-env.bat first or set QNX_SDP to the SDP folder" }
+    $bat = Join-Path $HgHome "run-in-sdp.bat"
+    New-Item -ItemType Directory -Force $HgHome | Out-Null
+    $lines = @("@echo off")
+    if ($sdp -ne "env") { $lines += "call `"$sdp\qnxsdp-env.bat`" >nul", "@echo off" }   # the SDP script turns echo on
+    $lines += "set `"PATH=$(Split-Path $vb);%PATH%`"", "cd /d `"$dir`"", $cmdline
+    [IO.File]::WriteAllLines($bat, $lines)
+    & cmd /c "`"$bat`"" | Out-Host
+    return $LASTEXITCODE
+}
+
+function Install-Image([string]$dir) {
+    $bin = Join-Path $dir "local\houseguest"
+    New-Item -ItemType Directory -Force $bin | Out-Null
+    foreach ($f in "houseguestd", "hgprobe") {
+        $src = Join-Path $repo "out\$f"
+        if (-not (Test-Path $src)) { Stop-Houseguest "$src is missing (build failed?)" }
+        Copy-Item $src (Join-Path $bin $f) -Force
+    }
+    foreach ($s in "system_files.custom", "post_start.custom") {
+        $dst = Join-Path $dir "local\snippets\$s"
+        $old = if (Test-Path $dst) { [IO.File]::ReadAllText($dst) -replace "`r`n", "`n" } else { "" }
+        $old = [regex]::Replace($old, "(?s)# Houseguest \(begin\).*?# Houseguest \(end\)\n?", "")
+        if ($old.Length -gt 0 -and -not $old.EndsWith("`n")) { $old += "`n" }
+        $add = [IO.File]::ReadAllText((Join-Path $repo "image\snippets\$s")) -replace "`r`n", "`n"
+        New-Item -ItemType Directory -Force (Split-Path $dst) | Out-Null
+        [IO.File]::WriteAllText($dst, $old + $add)
+    }
 }
 
 $cmd = if ($args.Count -gt 0) { "$($args[0])".ToLower() } else { "help" }
@@ -97,96 +152,173 @@ $rest = @()      # (an if/else expression would turn a single argument into a st
 if ($args.Count -gt 1) { $rest = @($args[1..($args.Count - 1)]) }
 
 switch ($cmd) {
+    "setup" {
+        $yes = $rest -contains "--yes"
+        $dirs = @($rest | Where-Object { $_ -ne "--yes" })
+        if ($dirs.Count -lt 1) { Stop-Houseguest "usage: houseguest setup <mkqnximage dir> [--yes]" }
+        $dir = [IO.Path]::GetFullPath($dirs[0])
+        if (-not (Test-Path (Join-Path $dir "local\options"))) { Stop-Houseguest "$dir has no local\options (make the VM with mkqnximage --type=vbox first)" }
+        foreach ($p in $repo, $dir) {
+            if (Test-OddPath $p) { Stop-Houseguest "'$p' has a space or a non-ASCII character; qcc and mkqnximage fail on such paths. Move it to a plain path like C:\qnx\houseguest" }
+        }
+        Write-Output "building houseguestd"
+        $rc = Invoke-InSdp $repo "call `"$repo\build.cmd`""
+        if ($rc -ne 0) { Stop-Houseguest "build failed (exit $rc)" }
+        Install-Image $dir
+        if (-not $yes) {
+            Write-Output "Rebuilding the image's system partition also recreates its data partition: files under /data in the VM are deleted."
+            $ans = Read-Host "Continue? (y/N)"
+            if ($ans -notmatch '^[yY]') { Stop-Houseguest "stopped; nothing rebuilt (houseguestd is in $dir\local)" 0 }
+        }
+        if (Test-Running) { & $vb controlvm $Vm poweroff | Out-Null; Start-Sleep -Seconds 2 }
+        $rc = Invoke-InSdp $dir "call mkqnximage --build=s"
+        if ($rc -ne 0) { Stop-Houseguest "mkqnximage failed (exit $rc)" }
+        $HgSettings.image = $dir
+        if (-not $HgSettings.vm) { $HgSettings.vm = $Vm }
+        Save-HgSettings $HgSettings
+        Write-Output "done: houseguestd starts with the VM. Next: houseguest share add <name> <folder>, then houseguest up"
+        exit 0
+    }
+    "share" {
+        $sub = if ($rest.Count -gt 0) { "$($rest[0])".ToLower() } else { "list" }
+        $list = @($HgSettings.shares)
+        switch ($sub) {
+            "add" {
+                if ($rest.Count -lt 3) { Stop-Houseguest "usage: houseguest share add <name> <folder> [--readonly]" }
+                $name = $rest[1]; $ro = $rest -contains "--readonly"
+                if ($name -notmatch '^[A-Za-z0-9_.-]+$') { Stop-Houseguest "share names use letters, digits, _ . - only" }
+                $path = [IO.Path]::GetFullPath($rest[2]).TrimEnd('\')
+                if (-not (Test-Path -LiteralPath $path -PathType Container)) { Stop-Houseguest "$path is not a folder" }
+                $list = @($list | Where-Object { $_.name -ne $name }) + @([pscustomobject]@{ name = $name; path = $path; readonly = $ro })
+                $HgSettings.shares = $list
+                Save-HgSettings $HgSettings
+                if (Test-Running) { Add-LiveShare $name $path $ro }
+                Write-Output "$path -> /host/$name$(if ($ro) { ' (read-only)' })"
+            }
+            "rm" {
+                if ($rest.Count -lt 2) { Stop-Houseguest "usage: houseguest share rm <name>" }
+                $HgSettings.shares = @($list | Where-Object { $_.name -ne $rest[1] })
+                Save-HgSettings $HgSettings
+                if ((Test-Running) -and @(Get-Shares | Where-Object { $_.Name -eq $rest[1] }).Count -gt 0) { & $vb sharedfolder remove $Vm --name $rest[1] --transient | Out-Null }
+                Write-Output "removed /host/$($rest[1])"
+            }
+            default {
+                if ($list.Count -eq 0) { Write-Output "no shares (houseguest share add <name> <folder>)" }
+                foreach ($s in $list) { Write-Output ("{0} -> /host/{1}{2}" -f $s.path, $s.name, $(if ($s.readonly) { " (read-only)" } else { "" })) }
+            }
+        }
+        exit 0
+    }
     "up" {
-        $o = Split-Options $rest
-        $folder = if ($o.Rest.Count -gt 0) { $o.Rest[0] } else { (Get-Location).ProviderPath }
-        if (-not (Test-Running)) {
+        if (-not (Test-VBox)) { Stop-Houseguest "VBoxManage not found (install VirtualBox or set VBOX_MSI_INSTALL_PATH)" }
+        $state = Get-VmState
+        if (-not $state) { Stop-Houseguest "VirtualBox has no VM named '$Vm' (set HOUSEGUEST_VM or run houseguest setup)" }
+        if ($state -ne "running") {
             Write-Output "starting $Vm (no window)"
             & $vb startvm $Vm --type headless | Out-Null
             if ($LASTEXITCODE -ne 0) { Stop-Houseguest "could not start $Vm" }
         }
-        $name = Add-Share $folder $o.Name $o.ReadOnly
-        $ip = Wait-Ready 180
-        if (-not (Test-Answers $name)) { Stop-Houseguest "houseguestd at $ip does not answer for /host/$name (try: houseguest restart)" 2 }
-        Write-Output "ready: QNX at $ip sees $((Resolve-Path -LiteralPath $folder).ProviderPath) as /host/$name"
+        foreach ($s in @($HgSettings.shares)) { Add-LiveShare $s.name $s.path ([bool]$s.readonly) }
+        if (-not (Wait-Ready 180)) { Stop-Houseguest "houseguestd did not report ready within 180 s (is it in the image? houseguest setup)" }
+        $bad = 0
+        foreach ($s in @($HgSettings.shares)) {
+            if (Wait-Answers "/host/$($s.name)" 30) { Write-Output "$($s.path) -> /host/$($s.name)" } else { Write-Output "$($s.path) -> /host/$($s.name): QNX cannot read it"; $bad++ }
+        }
+        if (@($HgSettings.shares).Count -eq 0 -and -not (Wait-Answers "/host" 30)) { $bad++ }
+        $d = Get-ClockDiff
+        if ($d -ne $null) { Write-Output ("clock: QNX is {0} with the host ({1} ms)" -f $(if ([math]::Abs($d) -lt 100) { "in step" } else { "being brought in step" }), $d) }
+        if ($bad -gt 0) { Stop-Houseguest "houseguestd does not answer for every share (try: houseguest restart)" 2 }
+        Write-Output "ready: QNX at $(Get-HgIp)"
         exit 0
     }
     "run" {
-        if ($rest.Count -lt 1) { Stop-Houseguest "usage: houseguest run <file> [args...]" }
-        $full = (Resolve-Path -LiteralPath $rest[0]).ProviderPath
-        $hit = Get-Shares | Where-Object { $full.StartsWith($_.Path.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase) } |
-               Sort-Object { $_.Path.Length } -Descending | Select-Object -First 1
-        if (-not $hit) { Stop-Houseguest "$full is not in a shared folder (houseguest up <folder> first)" }
-        $rel = $full.Substring($hit.Path.TrimEnd('\').Length + 1) -replace '\\', '/'
-        $qp = "/host/$($hit.Name)/$rel"
-        $dir = $qp.Substring(0, $qp.LastIndexOf('/'))
-        $line = "cd $(ConvertTo-ShQuote $dir) && exec $(ConvertTo-ShQuote $qp)"
-        foreach ($x in @($rest | Select-Object -Skip 1)) { $line += " " + (ConvertTo-ShQuote "$x") }
+        $c = @($rest)
+        if ($c.Count -gt 0 -and $c[0] -eq "--") { $c = @($c | Select-Object -Skip 1) }
+        if ($c.Count -lt 1) { Stop-Houseguest "usage: houseguest run [--] <command...>" }
+        $where = Get-QnxPath (Get-Location).ProviderPath
+        $line = ""
+        if ($where) { $line = "cd $(ConvertTo-ShQuote $where) && " }
+        $line += "exec " + (($c | ForEach-Object { $x = "$_"; if ($x -match '^[A-Za-z0-9_./=:,+-]+$') { $x } else { ConvertTo-ShQuote $x } }) -join ' ')
         $a = Get-SshArgs (Get-Ip)
         & ssh.exe @a $line
         exit $LASTEXITCODE
     }
     "sh" {
-        if ($rest.Count -lt 1) { Stop-Houseguest 'usage: houseguest sh "<command>"' }
-        $a = Get-SshArgs (Get-Ip)
-        & ssh.exe @a ($rest -join ' ')
+        if ($rest.Count -gt 0) {
+            $a = Get-SshArgs (Get-Ip)
+            & ssh.exe @a ($rest -join ' ')
+        } else {
+            $a = Get-SshArgs (Get-Ip) -Tty
+            & ssh.exe @a
+        }
         exit $LASTEXITCODE
     }
     "status" {
-        if (-not (Test-Running)) { Write-Output "$Vm is not running"; exit 3 }
-        foreach ($p in "Status", "Version", "IP", "Stats") { Write-Output ("{0,-8} {1}" -f $p.ToLower(), (Get-Prop "/Houseguest/$p")) }
-        if (-not (Get-Prop "/Houseguest/IP")) { Write-Output "houseguestd has not reported (not started?)"; exit 2 }
-        $a = Get-SshArgs (Get-Ip)
-        $out = @(& ssh.exe @a "cat /dev/houseguest && ls /host > /dev/null && echo houseguest-ok")
-        $out | Where-Object { $_ -ne 'houseguest-ok' } | ForEach-Object { Write-Output "  $_" }
-        if ($out -contains 'houseguest-ok') { exit 0 }
-        Write-Output "houseguestd does not answer (the status above may be left over; try: houseguest restart)"
-        exit 2
-    }
-    "share" {
-        $o = Split-Options $rest
-        if ($o.Rest.Count -lt 1) { Stop-Houseguest "usage: houseguest share <folder> [-Name share] [-ReadOnly]" }
-        $name = Add-Share $o.Rest[0] $o.Name $o.ReadOnly
-        Write-Output "shared as /host/$name"
-        exit 0
-    }
-    "unshare" {
-        if ($rest.Count -lt 1) { Stop-Houseguest "usage: houseguest unshare <share>" }
-        & $vb sharedfolder remove $Vm --name $rest[0] --transient
-        exit $LASTEXITCODE
-    }
-    "restart" {
-        $line = 'slay -f houseguestd > /dev/null 2>&1; sleep 1; p=$(which houseguestd 2>/dev/null); ${p:-/data/home/root/houseguestd}'
-        $a = Get-SshArgs (Get-Ip)
-        & ssh.exe @a $line
-        if ($LASTEXITCODE -ne 0) { Stop-Houseguest "houseguestd did not start (exit $LASTEXITCODE)" }
-        $null = Wait-Ready 30
-        if (-not (Test-Answers $null)) { Stop-Houseguest "houseguestd started but /host does not answer" 2 }
-        exit 0
-    }
-    "image" {
-        if ($rest.Count -lt 1) { Stop-Houseguest "usage: houseguest image <mkqnximage dir>" }
-        $ErrorActionPreference = "Stop"
-        $dir = (Resolve-Path -LiteralPath $rest[0]).ProviderPath
-        if (-not (Test-Path (Join-Path $dir "local\options"))) { Stop-Houseguest "$dir has no local\options (not a mkqnximage directory?)" }
-        $bin = Join-Path $dir "local\houseguest"
-        New-Item -ItemType Directory -Force $bin | Out-Null
-        foreach ($f in "houseguestd", "hgprobe") {
-            $src = Join-Path $repo "out\$f"
-            if (-not (Test-Path $src)) { Stop-Houseguest "$src is missing (run build.cmd first)" }
-            Copy-Item $src (Join-Path $bin $f) -Force
+        $json = $rest -contains "--json"
+        $st = [ordered]@{ vm = $Vm; vm_state = (Get-VmState); houseguestd = "not running"; answers = $false; address = $null;
+                          qnx = $null; version = $null; clock_ms = $null; shares = @() }
+        if ($st.vm_state -eq "running") {
+            $st.address = Get-HgIp
+            $st.version = Get-Prop "/Houseguest/Version"
+            $st.qnx = "$(Get-Prop '/VirtualBox/GuestInfo/OS/Product') $(Get-Prop '/VirtualBox/GuestInfo/OS/Release')".Trim()
+            if ((Get-Prop "/Houseguest/Ready") -eq "1") { $st.houseguestd = "ready" }
+            if ($st.address) {
+                $st.answers = Test-Answers "/host"
+                if ($st.answers) { $st.houseguestd = "ready"; $st.clock_ms = Get-ClockDiff } elseif ($st.houseguestd -eq "ready") { $st.houseguestd = "does not answer" }
+            }
+            $st.shares = @(Get-Shares | ForEach-Object { [ordered]@{ name = $_.Name; path = $_.Path } })
         }
-        foreach ($s in "system_files.custom", "post_start.custom") {
-            $dst = Join-Path $dir "local\snippets\$s"
-            $old = if (Test-Path $dst) { [IO.File]::ReadAllText($dst) -replace "`r`n", "`n" } else { "" }
-            $old = [regex]::Replace($old, "(?s)# Houseguest \(begin\).*?# Houseguest \(end\)\n?", "")
-            if ($old.Length -gt 0 -and -not $old.EndsWith("`n")) { $old += "`n" }
-            $add = [IO.File]::ReadAllText((Join-Path $repo "image\snippets\$s")) -replace "`r`n", "`n"
-            New-Item -ItemType Directory -Force (Split-Path $dst) | Out-Null
-            [IO.File]::WriteAllText($dst, $old + $add)
+        if ($json) { $st | ConvertTo-Json -Depth 4 }
+        else {
+            Write-Output "vm          $($st.vm) ($($st.vm_state))"
+            Write-Output "houseguestd $($st.houseguestd)$(if ($st.version) { " $($st.version)" })"
+            if ($st.address) { Write-Output "address     $($st.address)" }
+            if ($st.qnx) { Write-Output "qnx         $($st.qnx)" }
+            if ($st.clock_ms -ne $null) { Write-Output "clock       $(if ([math]::Abs($st.clock_ms) -lt 100) { 'in step with the host' } else { 'being brought in step' }) ($($st.clock_ms) ms)" }
+            foreach ($s in $st.shares) { Write-Output "share       $($s.path) -> /host/$($s.name)" }
+            if ($st.houseguestd -eq "does not answer") { Write-Output "houseguestd does not answer (the ready flag may be left over; try: houseguest restart)" }
         }
-        Write-Output "houseguestd added to $dir\local. Rebuild the system partition there: mkqnximage --build=s"
+        if ($st.vm_state -ne "running") { exit 3 }
+        if (-not $st.answers) { exit 2 }
         exit 0
+    }
+    "doctor" {
+        $script:bad = 0
+        function Show-Check([bool]$ok, [string]$what, [string]$fix) {
+            if ($ok) { Write-Output "ok    $what" } else { Write-Output "FIX   $what -> $fix"; $script:bad++ }
+        }
+        $hasVb = Test-VBox
+        Show-Check $hasVb "VBoxManage ($vb)" "install VirtualBox 7 or set VBOX_MSI_INSTALL_PATH to its folder"
+        if ($hasVb) {
+            $ver = (& $vb --version 2>$null) -join ''
+            Show-Check ($ver -like '7.*') "VirtualBox $ver (tested with 7.2.22)" "use VirtualBox 7.x"
+            $state = Get-VmState
+            Show-Check ([bool]$state) "VM '$Vm' exists" "make it with mkqnximage --type=vbox, or set HOUSEGUEST_VM"
+            if ($state) {
+                $info = @(& $vb showvminfo $Vm --machinereadable)
+                $net = $null
+                foreach ($l in $info) { if ($l -match '^hostonlyadapter1="(.*)"$') { $net = $Matches[1] } }
+                Show-Check ([bool]$net) "network adapter 1 is host-only" "mkqnximage sets this up; or VBoxManage modifyvm $Vm --nic1 hostonly"
+                if ($net) {
+                    $dh = (@(& $vb list dhcpservers) -join "`n")
+                    Show-Check ($dh -match [regex]::Escape($net)) "DHCP server on '$net'" "add one for that network (VirtualBox Manager > Network > Host-only Networks)"
+                }
+            }
+        }
+        $sdp = Find-Sdp
+        Show-Check ([bool]$sdp) "QNX SDP 8.0 ($(if ($sdp -eq 'env') { 'environment' } elseif ($sdp) { $sdp } else { 'not found' }))" "run qnxsdp-env.bat, or set QNX_SDP to the SDP folder"
+        if ($sdp -and $sdp -ne "env") { Show-Check (-not (Test-OddPath $sdp)) "SDP path has no spaces or non-ASCII characters" "install the SDP to a plain path" }
+        Show-Check (-not (Test-OddPath $repo)) "repository path '$repo' has no spaces or non-ASCII characters" "move the repository to a plain path like C:\qnx\houseguest"
+        $shf = Join-Path $repo "tests\qnx_rw.sh"
+        if (Test-Path $shf) { Show-Check (-not ([IO.File]::ReadAllText($shf).Contains("`r`n"))) "shell scripts have LF line endings" "clone again; the repository's .gitattributes keeps them LF" }
+        Show-Check ([bool](Get-Command ssh.exe -ErrorAction SilentlyContinue)) "ssh.exe (Windows OpenSSH client)" "Settings > Apps > Optional features > OpenSSH Client"
+        Show-Check (Test-Path $HgKey) "ssh key $HgKey" "set HOUSEGUEST_KEY to the private key whose .pub was given to mkqnximage --ssh-ident"
+        if ($hasVb -and (Test-Running)) {
+            $ready = (Get-Prop "/Houseguest/Ready") -eq "1"
+            Show-Check $ready "houseguestd reports ready" "houseguest setup <mkqnximage dir> puts it into the image; or houseguest restart"
+            if ($ready -and (Test-Path $HgKey)) { Show-Check (Test-Answers "/host") "QNX reads /host" "houseguest restart" }
+        } else { Write-Output "skip  houseguestd checks: the VM is not running (houseguest up)" }
+        exit $script:bad
     }
     "down" {
         if (-not (Test-Running)) { exit 0 }
@@ -195,8 +327,32 @@ switch ($cmd) {
         if (Test-Running) { & $vb controlvm $Vm poweroff | Out-Null }
         exit 0
     }
+    "test" {
+        $rc = 0
+        foreach ($t in "run_rw.ps1", "run_break.ps1") {
+            & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo "tests\$t")
+            if ($LASTEXITCODE -ne 0) { $rc = $LASTEXITCODE }
+        }
+        exit $rc
+    }
+    "restart" {
+        $line = 'slay -f houseguestd > /dev/null 2>&1; sleep 1; p=$(which houseguestd 2>/dev/null); ${p:-/data/home/root/houseguestd}'
+        $a = Get-SshArgs (Get-Ip)
+        & ssh.exe @a $line
+        if ($LASTEXITCODE -ne 0) { Stop-Houseguest "houseguestd did not start (exit $LASTEXITCODE)" }
+        if (-not (Wait-Ready 30)) { Stop-Houseguest "houseguestd did not report ready" }
+        if (-not (Test-Answers "/host")) { Stop-Houseguest "houseguestd started but /host does not answer" 2 }
+        exit 0
+    }
+    "image" {
+        # the install step of setup without rebuilding (for people who run mkqnximage themselves)
+        if ($rest.Count -lt 1) { Stop-Houseguest "usage: houseguest image <mkqnximage dir>" }
+        Install-Image ([IO.Path]::GetFullPath($rest[0]))
+        Write-Output "houseguestd added to $($rest[0])\local. Rebuild the system partition there: mkqnximage --build=s"
+        exit 0
+    }
     default {
-        Get-Content $PSCommandPath | Select-Object -Skip 1 -First 18 | ForEach-Object { $_ -replace '^# ?', '' }
+        Get-Content $PSCommandPath | Select-Object -Skip 3 -First 17 | ForEach-Object { $_ -replace '^# ?', '' }
         exit $(if ($cmd -eq "help") { 0 } else { 1 })
     }
 }

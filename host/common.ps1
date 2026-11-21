@@ -1,18 +1,35 @@
 # Shared by houseguest.ps1, dev-deploy.ps1 and the tests (dot-source it). Windows PowerShell 5.1.
 # SPDX-License-Identifier: MIT
 #
-# Settings (environment variables):
+# Settings live outside the repository in %USERPROFILE%\.houseguest\settings.json (written by
+# "houseguest setup" and "houseguest share"); environment variables win over the file:
 #   HOUSEGUEST_VM        VirtualBox VM name (default qnxvm)
 #   HOUSEGUEST_KEY       ssh private key for the QNX user (default %USERPROFILE%\.ssh\id_ed25519,
-#                     the key whose .pub was given to mkqnximage --ssh-ident)
+#                        the key whose .pub was given to mkqnximage --ssh-ident)
 #   HOUSEGUEST_USER      user on QNX (default root)
 #   HOUSEGUEST_IP        the VM's address; only needed before houseguestd has run once (it publishes /Houseguest/IP)
 #   HOUSEGUEST_SSH_OPTS  more ssh options, separated by spaces
-$HgVm = if ($env:HOUSEGUEST_VM) { $env:HOUSEGUEST_VM } else { "qnxvm" }
-$HgKey = if ($env:HOUSEGUEST_KEY) { $env:HOUSEGUEST_KEY } else { Join-Path $HOME ".ssh\id_ed25519" }
+#   QNX_SDP              the QNX SDP 8.0 folder (or run qnxsdp-env.bat first)
+$HgHome = if ($env:HOUSEGUEST_HOME) { $env:HOUSEGUEST_HOME } else { Join-Path $HOME ".houseguest" }   # tests use their own
+$HgSettingsFile = Join-Path $HgHome "settings.json"
+function Get-HgSettings {
+    $s = $null
+    if (Test-Path $HgSettingsFile) { try { $s = Get-Content $HgSettingsFile -Raw | ConvertFrom-Json } catch { $s = $null } }
+    if (-not $s) { $s = [pscustomobject]@{} }
+    foreach ($k in "vm", "key", "image", "sdp") { if (-not ($s.PSObject.Properties.Name -contains $k)) { $s | Add-Member $k $null } }
+    if (-not ($s.PSObject.Properties.Name -contains "shares")) { $s | Add-Member shares @() }
+    return $s
+}
+function Save-HgSettings($s) {
+    New-Item -ItemType Directory -Force $HgHome | Out-Null
+    [IO.File]::WriteAllText($HgSettingsFile, ($s | ConvertTo-Json -Depth 4))
+}
+$HgSettings = Get-HgSettings
+$HgVm = if ($env:HOUSEGUEST_VM) { $env:HOUSEGUEST_VM } elseif ($HgSettings.vm) { $HgSettings.vm } else { "qnxvm" }
+$HgKey = if ($env:HOUSEGUEST_KEY) { $env:HOUSEGUEST_KEY } elseif ($HgSettings.key) { $HgSettings.key } else { Join-Path $HOME ".ssh\id_ed25519" }
 $HgUser = if ($env:HOUSEGUEST_USER) { $env:HOUSEGUEST_USER } else { "root" }
 $HgVBox = Join-Path $(if ($env:VBOX_MSI_INSTALL_PATH) { $env:VBOX_MSI_INSTALL_PATH } else { "C:\Program Files\Oracle\VirtualBox" }) "VBoxManage.exe"
-$HgState = Join-Path $env:LOCALAPPDATA "houseguest"
+$HgState = $HgHome
 
 function Get-HgProp([string]$name) {
     $v = @(& $HgVBox guestproperty get $HgVm $name) | Where-Object { $_ -like 'Value: *' } | Select-Object -First 1

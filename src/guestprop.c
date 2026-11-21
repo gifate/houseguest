@@ -62,6 +62,25 @@ int gp_set(gp_ctx_t *g, const char *name, const char *value)
     return rc < 0 ? rc : result;
 }
 
+int gp_set_flags(gp_ctx_t *g, const char *name, const char *value, const char *flags)
+{
+    hg_parm_t p[3];
+    char *b = g->buf.va;
+    size_t nl = strlen(name) + 1, vl = strlen(value) + 1, fl = strlen(flags) + 1;
+    int32_t result = 0;
+    int rc;
+
+    if (nl > GP_MAX_NAME || vl > GP_MAX_VALUE || fl > 64)
+        return HG_VERR_INVALID_PARAMETER;
+    memcpy(b, name, nl);
+    memcpy(b + 128, value, vl);
+    memcpy(b + 128 + GP_MAX_VALUE + 64, flags, fl);
+    pbuf(&p[0], g, 0, (uint32_t)nl, HG_HGCM_DIR_TO_HOST);
+    pbuf(&p[1], g, 128, (uint32_t)vl, HG_HGCM_DIR_TO_HOST);
+    pbuf(&p[2], g, 128 + GP_MAX_VALUE + 64, (uint32_t)fl, HG_HGCM_DIR_TO_HOST);
+    rc = hg_hgcm_call(g->dev, g->client, GP_FN_SET_PROP, p, 3, &result);
+    return rc < 0 ? rc : result;
+}
 int gp_get(gp_ctx_t *g, const char *name, char *value, size_t len, uint64_t *ts_ns)
 {
     hg_parm_t p[4];

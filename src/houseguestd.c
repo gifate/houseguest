@@ -13,16 +13,18 @@
  * IPv4 address, both through the VMMDev: guest properties /Houseguest/Status
  * (ready / stopped), /Houseguest/Version, /Houseguest/IP and /Houseguest/Stats.
  *
- * usage: houseguestd [-d] [-v] [-t sec] [-m /host]
+ * usage: houseguestd [-d] [-v] [-t sec] [-n ms] [-s ms] [-m /host]
  *     -d   stay in the foreground (default: print the ready line, then
  *          become a daemon with stdin/stdout/stderr on /dev/null)
  *     -v   log each request to stderr (implies -d)
  *     -t   seconds between clock and address checks (default 10;
  *          0 = leave the clock alone)
+ *     -n   clock differences below this many ms are left alone (default 100)
+ *     -s   from this many ms on the clock is set at once (default 2000)
  *     -m   mount point (default /host)
  *
- * Clock: a difference of 2 s or more (100 ms at start) is set at once;
- * smaller ones are slewed with ClockAdjust() at up to 10 % of the tick.
+ * Clock: a difference of -s ms or more (-n ms at start) is set at once;
+ * from -n ms on it is slewed with ClockAdjust() at 10 % of the tick.
  * SIGHUP publishes counters in /Houseguest/Stats (and on stderr); SIGTERM or
  * SIGINT detach /host and set /Houseguest/Status to stopped.
  */
@@ -46,8 +48,10 @@
 #include <sys/dcmd_blk.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <sys/utsname.h>
 #include <sys/neutrino.h>
 #include <sys/procmgr.h>
+#include <sys/wait.h>
 
 struct hg_ocb;
 #define THREAD_POOL_PARAM_T dispatch_context_t
@@ -107,10 +111,16 @@ static volatile unsigned unblocked_ops;   /* reads/writes cut short by a signal 
 static const char    *mountpoint = "/host";
 static int            verbose;
 static unsigned       sync_sec = 10;        /* -t */
+static unsigned       slew_min_ms = 100;    /* -n: smaller differences are left alone */
+static unsigned       step_ms = 2000;       /* -s: from here on the clock is set, not slewed */
 static volatile int   clock_diff_ms;        /* host - guest at the last check */
 static volatile unsigned clock_steps, clock_slews;
 static char           cur_ip[64];
 static const char    *cur_status = "starting";
+static int            no_supervisor;        /* -S */
+static int            ready_fd = -1;        /* supervised worker: write one byte when ready */
+static unsigned       restarts;             /* times the supervisor started a new worker (worker's copy: 0..) */
+static unsigned       old_clients;          /* HGCM clients of a killed run that we disconnected */
 static iofunc_attr_t  top_attr;
 static resmgr_connect_funcs_t cfuncs;
 static resmgr_io_funcs_t      ifuncs;
@@ -1279,11 +1289,17 @@ static int gp_ok;
 static pthread_mutex_t gp_lock = PTHREAD_MUTEX_INITIALIZER;
 static unsigned stats_seq;
 
+/* Everything we publish is state of this boot: TRANSRESET makes the host
+ * delete it when the VM resets or powers off (without a flag a guest-set
+ * property is saved with the VM and an old "ready" would greet the next boot).
+ * v NULL deletes the property. */
 static void prop_set(const char *name, const char *v)
 {
     pthread_mutex_lock(&gp_lock);
-    if (gp_ok)
-        gp_set(&gp, name, v);
+    if (gp_ok) {
+        if (v == NULL || gp_set_flags(&gp, name, v, "TRANSRESET") < 0)
+            gp_set(&gp, name, v);
+    }
     pthread_mutex_unlock(&gp_lock);
 }
 
@@ -1291,6 +1307,7 @@ static void set_status(const char *v)
 {
     cur_status = v;
     prop_set("/Houseguest/Status", v);
+    prop_set("/Houseguest/Ready", strcmp(v, "ready") == 0 ? "1" : NULL);
 }
 
 static void stats_text(char *st, size_t len)
@@ -1321,12 +1338,12 @@ static void clock_sync(int first)
     diff = (int64_t)host_ms - realtime_ms();      /* > 0: QNX is behind */
     ad = diff < 0 ? -diff : diff;
     clock_diff_ms = (int)diff;
-    if (ad >= (first ? 100 : 2000)) {
+    if (ad >= (first ? (int64_t)slew_min_ms : (int64_t)step_ms)) {
         struct timespec ts = { (time_t)(host_ms / 1000), (long)(host_ms % 1000) * 1000000L };
         if (clock_settime(CLOCK_REALTIME, &ts) == 0)
             clock_steps++;
         logv("clock: set to host time (was %lld ms off)\n", (long long)diff);
-    } else if (ad >= 20) {
+    } else if (ad >= (int64_t)slew_min_ms) {
         struct _clockperiod per;
         struct _clockadjust adj;
         long inc;
@@ -1360,6 +1377,7 @@ static void publish_ip(void)
     if (ip[0] && strcmp(ip, cur_ip) != 0) {
         snprintf(cur_ip, sizeof(cur_ip), "%s", ip);
         prop_set("/Houseguest/IP", ip);
+        prop_set("/VirtualBox/GuestInfo/Net/0/V4/IP", ip);   /* the name the VirtualBox manual lists */
         logv("address %s\n", ip);
     }
 }
@@ -1406,11 +1424,11 @@ static int status_read(resmgr_context_t *ctp, io_read_t *msg, RESMGR_OCB_T *ocb)
     len = (size_t)snprintf(buf, sizeof(buf),
                            "houseguestd %s\nstatus %s\nmount %s\nhost VirtualBox %u.%u.%u\n"
                            "completions %s (irq %d)\nshares in use %s\naddress %s\n"
-                           "clock host-qnx %d ms (%s)\nstats %s\n",
+                           "clock host-qnx %d ms (%s)\nworker pid %d, restarts %u, clients of a killed run disconnected %u\nstats %s\n",
                            HG_VERSION, cur_status, mountpoint, dev.host_major, dev.host_minor,
                            dev.host_build, dev.use_irq ? "by interrupt" : "by polling", dev.irq,
                            sh[0] ? sh : "-", cur_ip[0] ? cur_ip : "-", clock_diff_ms,
-                           sync_sec ? "kept on host time" : "not synced", st);
+                           sync_sec ? "kept on host time" : "not synced", (int)getpid(), restarts, old_clients, st);
     if (len >= sizeof(buf))
         len = sizeof(buf) - 1;
     n = 0;
@@ -1426,6 +1444,95 @@ static int status_read(resmgr_context_t *ctp, io_read_t *msg, RESMGR_OCB_T *ocb)
     return _RESMGR_NPARTS(0);
 }
 
+/* ------------------------------------------------------------------ */
+/* supervisor                                                          */
+
+static void devnull_stdio(void)
+{
+    int nul = open("/dev/null", O_RDWR);
+    if (nul >= 0) {
+        dup2(nul, STDIN_FILENO);
+        dup2(nul, STDOUT_FILENO);
+        dup2(nul, STDERR_FILENO);
+        if (nul > STDERR_FILENO)
+            close(nul);
+    }
+}
+
+/* Default (daemon) mode: this process stays as a small supervisor and does
+ * the real work in a child. On QNX a driver is an ordinary process: if the
+ * worker is killed (kill -9, a crash) the OS keeps running and the supervisor
+ * starts a new worker, which takes the device over and brings /host back.
+ * A worker that exits (SIGTERM, a start-up error) ends the supervisor too.
+ * Runs before any thread exists; returns only in the worker. */
+static void supervise(void)
+{
+    sigset_t all, old;
+    time_t window = 0;
+    unsigned quick = 0;
+
+    sigemptyset(&all);
+    sigaddset(&all, SIGTERM);
+    sigaddset(&all, SIGINT);
+    sigaddset(&all, SIGHUP);
+    sigprocmask(SIG_BLOCK, &all, &old);
+    for (;;) {
+        int pfd[2], st = 0;
+        pid_t pid;
+
+        if (pipe(pfd) == -1) {
+            perror("houseguestd: pipe");
+            exit(1);
+        }
+        pid = fork();
+        if (pid == -1) {
+            perror("houseguestd: fork");
+            exit(1);
+        }
+        if (pid == 0) {
+            close(pfd[0]);
+            ready_fd = pfd[1];
+            sigprocmask(SIG_SETMASK, &old, NULL);
+            setsid();                  /* out of the starting shell's session */
+            return;
+        }
+        close(pfd[1]);
+        if (restarts == 0) {
+            /* first worker: wait for its "ready" (or its end), then hand the shell back */
+            char c;
+            if (read(pfd[0], &c, 1) != 1) {
+                waitpid(pid, &st, 0);
+                exit(WIFEXITED(st) ? WEXITSTATUS(st) : 1);
+            }
+            procmgr_daemon(EXIT_SUCCESS, PROCMGR_DAEMON_NOCLOSE | PROCMGR_DAEMON_NODEVNULL);
+            devnull_stdio();
+        }
+        close(pfd[0]);
+        for (;;) {
+            struct timespec ts = { 0, 200000000L };
+            int sig;
+            if (waitpid(pid, &st, WNOHANG) == pid)
+                break;
+            sig = sigtimedwait(&all, NULL, &ts);
+            if (sig == SIGTERM || sig == SIGINT) {
+                kill(pid, SIGTERM);
+                waitpid(pid, &st, 0);
+                exit(0);
+            }                          /* SIGHUP is the worker's (stats) */
+        }
+        if (WIFEXITED(st))
+            exit(WEXITSTATUS(st));
+        if (time(NULL) - window > 60) {
+            window = time(NULL);
+            quick = 0;
+        }
+        if (++quick > 5)
+            exit(1);                   /* keeps dying: give up */
+        restarts++;
+        sleep(1);
+    }
+}
+
 int main(int argc, char **argv)
 {
     dispatch_t *dpp;
@@ -1435,17 +1542,22 @@ int main(int argc, char **argv)
     sigset_t ss;
     int foreground = 0, opt, rc, id, sid, sig;
 
-    while ((opt = getopt(argc, argv, "dvt:m:")) != -1) {
+    while ((opt = getopt(argc, argv, "dvSt:n:s:m:")) != -1) {
         switch (opt) {
+        case 'S': no_supervisor = 1; break;
         case 'd': foreground = 1; break;
         case 'v': verbose = 1; foreground = 1; break;
         case 't': sync_sec = (unsigned)strtoul(optarg, NULL, 10); break;
+        case 'n': slew_min_ms = (unsigned)strtoul(optarg, NULL, 10); break;
+        case 's': step_ms = (unsigned)strtoul(optarg, NULL, 10); break;
         case 'm': mountpoint = optarg; break;
         default:
-            fprintf(stderr, "usage: houseguestd [-d] [-v] [-t sec] [-m /host]\n");
+            fprintf(stderr, "usage: houseguestd [-d] [-v] [-S] [-t sec] [-n ms] [-s ms] [-m /host]\n");
             return 2;
         }
     }
+    if (!foreground && !no_supervisor)
+        supervise();                   /* returns in the worker child */
 
     /* Before any thread exists, so that every thread inherits the mask and
      * these signals reach only the sigwait() below. A daemon's stderr may be
@@ -1472,6 +1584,29 @@ int main(int argc, char **argv)
     }
     if (hg_irq_start(&dev) < 0)
         fprintf(stderr, "houseguestd: no interrupt, completions by polling\n");
+
+    /* A run that was killed (kill -9) left its HGCM clients connected, and the
+     * host keeps their files open (Windows then refuses to rename or delete
+     * them). Their ids are in a property that dies with the VM's reset. */
+    gp_ok = gp_open(&gp, &dev) >= 0;
+    if (gp_ok) {
+        char v[128];
+        if (gp_get(&gp, "/Houseguest/Clients", v, sizeof(v), NULL) >= 0) {
+            char *s = v, *e;
+            for (;;) {
+                unsigned long cid = strtoul(s, &e, 10);
+                if (e == s)
+                    break;
+                if (cid != 0 && cid != gp.client) {
+                    rc = hg_hgcm_disconnect(&dev, (uint32_t)cid);
+                    logv("disconnected client %lu left by an earlier run: %s\n", cid, hg_rc_str(rc));
+                    if (rc >= 0)
+                        old_clients++;
+                }
+                s = e;
+            }
+        }
+    }
 
     rc = sf_connect(&dev, &sf_client);
     if (rc < 0) {
@@ -1555,8 +1690,21 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    gp_ok = gp_open(&gp, &dev) >= 0;
+    {
+        char v[64];
+        snprintf(v, sizeof(v), "%u %u", sf_client, gp_ok ? gp.client : 0);
+        prop_set("/Houseguest/Clients", v);   /* for the next run, if this one is killed */
+        snprintf(v, sizeof(v), "%d", (int)getpid());
+        prop_set("/Houseguest/Pid", v);
+    }
     prop_set("/Houseguest/Version", HG_VERSION);
+    {
+        struct utsname u;
+        if (uname(&u) == 0) {              /* names from the VirtualBox manual's guest property list */
+            prop_set("/VirtualBox/GuestInfo/OS/Product", u.sysname);
+            prop_set("/VirtualBox/GuestInfo/OS/Release", u.release);
+        }
+    }
     {
         pthread_t t;
         if (sync_sec)
@@ -1575,27 +1723,23 @@ int main(int argc, char **argv)
             mountpoint, dev.host_major, dev.host_minor, dev.host_build, dev.irq,
             dev.use_irq ? "" : ", polling");
 
-    if (!foreground) {
-        /* Hand the shell back: the caller sees us exit, and nothing of ours
-         * keeps its terminal or ssh pipe open. procmgr_daemon() does not fork,
-         * so the threads started above keep running. Our other descriptors
-         * (PCI, VMMDev) are kept; only 0-2 move to /dev/null. */
-        int nul;
+    if (ready_fd >= 0) {
+        /* supervised worker: tell the supervisor, which hands the shell back */
+        if (write(ready_fd, "r", 1) != 1)
+            perror("ready pipe");
+        close(ready_fd);
+        devnull_stdio();
+    } else if (!foreground) {
+        /* -S: hand the shell back ourselves. procmgr_daemon() does not fork, so
+         * the threads started above keep running; our other descriptors (PCI,
+         * VMMDev) are kept, only 0-2 move to /dev/null. */
         if (procmgr_daemon(EXIT_SUCCESS, PROCMGR_DAEMON_NOCLOSE | PROCMGR_DAEMON_NODEVNULL) == -1) {
             perror("procmgr_daemon");
             set_status("stopped");
             return 1;
         }
-        nul = open("/dev/null", O_RDWR);
-        if (nul >= 0) {
-            dup2(nul, STDIN_FILENO);
-            dup2(nul, STDOUT_FILENO);
-            dup2(nul, STDERR_FILENO);
-            if (nul > STDERR_FILENO)
-                close(nul);
-        }
+        devnull_stdio();
     }
-
     for (;;) {
         char st[256];
         if (sigwait(&ss, &sig) != 0)
@@ -1611,6 +1755,8 @@ int main(int argc, char **argv)
     if (sid != -1)
         resmgr_detach(dpp, sid, _RESMGR_DETACH_ALL);
     set_status("stopped");
+    prop_set("/Houseguest/Clients", NULL);
+    prop_set("/Houseguest/Pid", NULL);
     pthread_mutex_lock(&gp_lock);
     if (gp_ok)
         gp_close(&gp);

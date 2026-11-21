@@ -9,6 +9,7 @@
 #include "vmmdev.h"
 
 #define GP_FN_GET_PROP        1
+#define GP_FN_SET_PROP        2   /* name, value, flags */
 #define GP_FN_SET_PROP_VALUE  3
 #define GP_FN_DEL_PROP        4
 #define GP_FN_GET_NOTIFICATION 6   /* waits on the host until a matching property changes */
@@ -25,6 +26,8 @@ typedef struct {
 int  gp_open(gp_ctx_t *g, hg_dev_t *dev);
 void gp_close(gp_ctx_t *g);
 int  gp_set(gp_ctx_t *g, const char *name, const char *value);   /* value NULL = delete */
+/* with flags, e.g. "TRANSRESET": the host deletes the property when the VM resets or powers off */
+int  gp_set_flags(gp_ctx_t *g, const char *name, const char *value, const char *flags);
 int  gp_get(gp_ctx_t *g, const char *name, char *value, size_t len, uint64_t *ts_ns);
 
 #endif
