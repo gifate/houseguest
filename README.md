@@ -62,12 +62,12 @@ Houseguest plays that role for QNX: the copy step disappears.
    The rebuild also recreates the data partition, so anything you put in `/data` is gone.
 
    ```
-   tools\houseguest.cmd image C:\qnxvm
+   host\houseguest.cmd image C:\qnxvm
    cd C:\qnxvm
    mkqnximage --build=s --run=-h
    ```
 
-4. **Use it.** Put `tools` on your PATH (or call `tools\houseguest.cmd`). If your key is not
+4. **Use it.** Put `tools` on your PATH (or call `host\houseguest.cmd`). If your key is not
    `%USERPROFILE%\.ssh\id_ed25519` or the VM is not called `qnxvm`, set `HOUSEGUEST_KEY` / `HOUSEGUEST_VM`
    (Command Prompt: `set HOUSEGUEST_KEY=C:\keys\qnx_ed25519`; PowerShell:
    `$env:HOUSEGUEST_KEY = "C:\keys\qnx_ed25519"`). Build your program on Windows with `qcc` in the folder
@@ -132,7 +132,7 @@ alone), `-m` changes the mount point.
 ```
 
 houseguestd finds the VMMDev with `libpci` and attaches to it as owner, gets I/O privilege with
-`ThreadCtl(_NTO_TCTL_IO)`, and submits requests by writing their physical address to the device's I/O
+`ThreadCtl(_NTO_TCTL_IO_LEVEL)`, and submits requests by writing their physical address to the device's I/O
 port. Requests and buffers live in physically contiguous memory below 4 GB (typed memory
 `/memory/below4G/ram/sysram`, `mem_offset64()`); data goes to the host as lists of physical pages, up to
 512 KB per call. Completions arrive by interrupt: `InterruptAttachEvent()` turns the device's interrupt
@@ -148,12 +148,12 @@ or delete a program after it ran.
 
 | File | QNX parts it uses |
 |---|---|
-| `src/vmmdev.c` | `libpci` (`pci_device_find`, `pci_device_attach` as owner, `pci_device_read_ba`), `ThreadCtl(_NTO_TCTL_IO)`, `mmap_device_io`, `out32`, `posix_typed_mem_open`, `mem_offset64`, `InterruptAttachEvent`, `MsgReceivePulse`, `InterruptUnmask` |
+| `src/vmmdev.c` | `libpci` (`pci_device_find`, `pci_device_attach` as owner, `pci_device_read_ba`), `ThreadCtl(_NTO_TCTL_IO_LEVEL)`, `mmap_device_io`, `out32`, `posix_typed_mem_open`, `mem_offset64`, `InterruptAttachEvent`, `MsgReceivePulse`, `InterruptUnmask` |
 | `src/houseguestd.c` | `resmgr_attach`, `dispatch_create_channel`, `thread_pool_create`, `iofunc_*` (OCBs, attributes, `iofunc_ocb_calloc` hook for mmap), `resmgr_msgwrite`/`resmgr_msgget`, `MsgInfo` (`_NTO_MI_UNBLOCK_REQ` to stop long reads on Ctrl+C), `_IO_XTYPE_READDIR`, `DCMD_FSYS_STATVFS`, `ClockAdjust`, `ClockPeriod`, `procmgr_daemon`, `sigwait` |
 | `src/shfl.c`, `src/guestprop.c` | HGCM services `VBoxSharedFolders` and `VBoxGuestPropSvc` |
 | `src/hgprobe.c` | diagnostics: `hgprobe info`, `time`, `shares`, `ls`, `prop-get`, `hgcm-timeout` |
 | `image/snippets/` | `mkqnximage` snippets: install houseguestd and start it at boot |
-| `tools/houseguest.ps1` | the Windows command |
+| `host/houseguest.ps1` | the Windows command |
 
 ## Behaviour to know
 
@@ -184,7 +184,7 @@ powershell -ExecutionPolicy Bypass -File tests\run_rw.ps1      # about 1 minute,
 powershell -ExecutionPolicy Bypass -File tests\run_break.ps1   # about 3 minutes, log in tests\last_break.log
 ```
 
-The tests share folders under `tests\work\` with the VM as `hgtest`, `gwro` and `gwup` (until the VM
+The tests share folders under `tests\work\` with the VM as `hgtest`, `hgro` and `hgup` (until the VM
 stops), restart houseguestd, move the QNX clock, and `run_break.ps1` resets the VM 10 times. Every result
 is a PASS or FAIL line; a missing result, an unexpected line or a failing command counts as a failure. `run_rw.ps1` starts houseguestd the default way and checks: SHA-256 both ways for sizes 0 to
 64 MB and every size from 0 to 4097 bytes, single reads and writes around the 512 KB transfer size,

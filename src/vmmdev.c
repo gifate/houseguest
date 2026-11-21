@@ -126,7 +126,7 @@ static void req_kick(hg_dev_t *dev, uint64_t pa)
 {
     if (!tl_io_ok) {
         /* I/O privilege for this thread (pool threads call in here too) */
-        ThreadCtl(_NTO_TCTL_IO, 0);
+        ThreadCtl(_NTO_TCTL_IO_LEVEL, (void *)(uintptr_t)_NTO_IO_LEVEL_1);
         tl_io_ok = 1;
     }
     __sync_synchronize();
@@ -158,7 +158,8 @@ int hg_dev_open(hg_dev_t *dev, int exclusive)
         pthread_condattr_destroy(&ca);
     }
 
-    if (ThreadCtl(_NTO_TCTL_IO, 0) == -1) {
+    /* in/out instructions only (level 1); _NTO_TCTL_IO is no longer recommended in 8.0 */
+    if (ThreadCtl(_NTO_TCTL_IO_LEVEL, (void *)(uintptr_t)_NTO_IO_LEVEL_1) == -1) {
         fprintf(stderr, "houseguest: I/O privilege refused (%s) - run as root\n", strerror(errno));
         return -1;
     }

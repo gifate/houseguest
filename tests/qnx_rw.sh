@@ -2,7 +2,7 @@
 # Guest side of the Houseguest read/write tests (driven by tests/run_rw.ps1).
 # usage: qnx_rw.sh h2g|g2h|chunk|mv|rmr|exec|sigint|alive
 # Every result is a "PASS ..." or "FAIL ..." line ("HASH"/"BACK" lines are checked on the host).
-S=/host/hgtest/gw-test
+S=/host/hgtest/hg-test
 SIZES="0 1 4095 4096 4097 1048576 67108864"
 B=${HG_BIN:-/data/home/root}      # where hgtest is (run_rw.ps1 -GuestBin)
 

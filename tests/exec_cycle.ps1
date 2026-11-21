@@ -2,7 +2,7 @@
 # replace it on Windows with a different program, run again, delete it on Windows.
 param([string]$Share = (Join-Path $PSScriptRoot "work\share-test"))
 $ErrorActionPreference = "Stop"
-. (Join-Path $PSScriptRoot "..\tools\common.ps1")
+. (Join-Path $PSScriptRoot "..\host\common.ps1")
 $root = Split-Path $PSScriptRoot -Parent
 $dst = Join-Path $Share "cycle_app"
 Copy-Item (Join-Path $root "out\hgprobe") $dst -Force

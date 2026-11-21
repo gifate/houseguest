@@ -3,7 +3,7 @@
 # QNX must run the new program every time (no stale cached copy).
 param([string]$Share = (Join-Path $PSScriptRoot "work\share-test"))
 $ErrorActionPreference = "Stop"
-. (Join-Path $PSScriptRoot "..\tools\common.ps1")
+. (Join-Path $PSScriptRoot "..\host\common.ps1")
 $root = Split-Path $PSScriptRoot -Parent
 $b = [IO.File]::ReadAllBytes((Join-Path $root "out\hgtest"))
 $dst = Join-Path $Share "ss_app"

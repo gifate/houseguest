@@ -1,7 +1,7 @@
 # Shared helpers for the Houseguest test scripts (dot-sourced). The caller sets $t (host folder with g2h\
-# for HASH/BACK lines), $Expected and $log before using them. Settings: see tools\common.ps1.
+# for HASH/BACK lines), $Expected and $log before using them. Settings: see host\common.ps1.
 # SPDX-License-Identifier: MIT
-. (Join-Path $PSScriptRoot "..\tools\common.ps1")
+. (Join-Path $PSScriptRoot "..\host\common.ps1")
 $vb = $HgVBox
 
 function Add-Result([string]$line) { $log.Add($line); Write-Output $line }
@@ -93,5 +93,6 @@ function Complete-Log([string]$file) {
     $pass = @($log | Where-Object { $_ -like 'PASS *' }).Count
     $fail = @($log | Where-Object { $_ -like 'FAIL *' }).Count
     Add-Result "SUMMARY pass=$pass fail=$fail (expected $Expected)"
+    New-Item -ItemType Directory -Force (Split-Path $file) | Out-Null
     [IO.File]::WriteAllLines($file, $log)
 }

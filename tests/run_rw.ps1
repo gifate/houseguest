@@ -1,8 +1,8 @@
 # Houseguest read/write tests, host side (Windows PowerShell 5.1).
 # Needs: the VM running, the programs copied to $GuestBin (tools\dev-deploy.ps1 -NoStart) and the
-# settings in tools\common.ps1 (HOUSEGUEST_KEY at least). The script starts houseguestd itself the default
+# settings in host\common.ps1 (HOUSEGUEST_KEY at least). The script starts houseguestd itself the default
 # way (no flags = daemon, no request log) and runs every test on that daemon. It shares two host
-# folders as "hgtest" (read/write) and "gwro" (read-only) while the VM runs.
+# folders as "hgtest" (read/write) and "hgro" (read-only) while the VM runs.
 # Every result is a PASS or FAIL line. Any other output line, a missing result (the count must be
 # exactly $Expected), a guest command that fails without a FAIL line, or a script error is a FAIL.
 # Writes the full log to tests\last_rw.log
@@ -11,8 +11,8 @@ param([string]$Share = (Join-Path $PSScriptRoot "work\share-test"),
       [string]$GuestBin = "/data/home/root", [int]$RaceSeconds = 15)
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
-$t = Join-Path $Share "gw-test"
-$HgDir = "/host/hgtest/gw-test"
+$t = Join-Path $Share "hg-test"
+$HgDir = "/host/hgtest/hg-test"
 $Expected = 97
 $log = New-Object System.Collections.Generic.List[string]
 . (Join-Path $PSScriptRoot "lib.ps1")
@@ -20,7 +20,7 @@ $log = New-Object System.Collections.Generic.List[string]
 try {
     # --- shares
     Set-TestShare hgtest $Share
-    Set-TestShare gwro $RoShare -ReadOnly
+    Set-TestShare hgro $RoShare -ReadOnly
     Set-Content -Path (Join-Path $RoShare "ro.txt") -Value "read only" -Encoding ascii
 
     # --- host -> guest data
@@ -85,7 +85,7 @@ public static extern bool DeviceIoControl(Microsoft.Win32.SafeHandles.SafeFileHa
     # --- file system semantics (C test tool on QNX)
     Invoke-Guest "$GuestBin/hgtest sweep $HgDir"
     Invoke-Guest "$GuestBin/hgtest ops $HgDir"
-    Invoke-Guest "$GuestBin/hgtest errno $HgDir /host/gwro"
+    Invoke-Guest "$GuestBin/hgtest errno $HgDir /host/hgro"
     Invoke-Guest "$GuestBin/hgtest names $HgDir"
     Invoke-Guest "$GuestBin/hgtest parallel $HgDir 8 8"
     Invoke-Guest "$GuestBin/hgtest off64 $HgDir/h2g/big5g.bin"
@@ -135,5 +135,5 @@ public static extern bool DeviceIoControl(Microsoft.Win32.SafeHandles.SafeFileHa
     Add-Result ("FAIL script error: " + $_.Exception.Message + " (line " + $_.InvocationInfo.ScriptLineNumber + ")")
 }
 
-Complete-Log (Join-Path $root "tests\last_rw.log")
+Complete-Log (Join-Path $root ("tests\results\" + (Get-Date -Format 'yyyyMMdd-HHmm') + "-rw.log"))
 
