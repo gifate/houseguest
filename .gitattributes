@@ -1,0 +1,9 @@
+# Files that run on QNX must keep LF line endings, whatever core.autocrlf says
+*.sh            text eol=lf
+*.c             text eol=lf
+*.h             text eol=lf
+image/snippets/* text eol=lf
+# Windows scripts
+*.cmd           text eol=crlf
+*.ps1           text eol=crlf
+*.md            text

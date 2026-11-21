@@ -61,7 +61,10 @@ public static extern bool DeviceIoControl(Microsoft.Win32.SafeHandles.SafeFileHa
     $fs.Position = 4GB + 123
     $m = [Text.Encoding]::ASCII.GetBytes("MARK4G+123"); $fs.Write($m, 0, $m.Length); $fs.Close()
 
-    Send-QnxFile (Join-Path $root "tests\qnx_rw.sh") /tmp/qnx_rw.sh
+    # QNX's shell needs LF line endings, even if the checkout turned them into CRLF
+    $sh = Join-Path $PSScriptRoot "work\qnx_rw.sh"
+    [IO.File]::WriteAllText($sh, ([IO.File]::ReadAllText((Join-Path $root "tests\qnx_rw.sh")) -replace "`r`n", "`n"))
+    Send-QnxFile $sh /tmp/qnx_rw.sh
 
     # --- start houseguestd the default way (no flags = daemon): the shell must get control back, and the
     # daemon must outlive the ssh session that started it (SIGHUP publishes stats, it does not stop it)

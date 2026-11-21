@@ -243,7 +243,7 @@ static int cmd_names(const char *dir)
     static const char jp[] = "\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e \xe3\x83\x95\xe3\x82\xa1\xe3\x82\xa4\xe3\x83\xab.txt";
     static const char *names[] = { "with space.txt", "  lead and trail  .txt", jp,
                                    "\xe6\x97\xa5\xe6\x9c\xac", "a+b=c,d;e'f.txt", "UPPER.TXT", NULL };
-    char p[1024], d[1024];
+    char p[1100], d[1024];
     struct stat st;
     unsigned i, n, found;
     DIR *dp;

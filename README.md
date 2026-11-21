@@ -38,15 +38,15 @@ Houseguest plays that role for QNX: the copy step disappears.
 
 ## Quick start
 
-1. **Build.** In a Command Prompt where the SDP environment is set (`qnxsdp-env.bat`), or after
-   `set QNX_SDP=<your SDP folder>`:
+1. **Build.** In a Command Prompt, in the repository folder, after running your SDP's
+   `qnxsdp-env.bat` (or `set QNX_SDP=<your SDP folder>`, which build.cmd then uses):
 
    ```
-   build.cmd
+   .\build.cmd
    ```
 
    This makes `out\houseguestd`, `out\hgprobe` (diagnostics) and the test tools `out\hgtest` and
-   `out\hgrace`.
+   `out\hgrace`. Two `-Wformat-truncation` warnings in `tests\hgtest.c` are harmless.
 
 2. **Make a VM** (skip if you have one). Houseguest uses ssh with a key for `houseguest run`:
 
@@ -68,10 +68,14 @@ Houseguest plays that role for QNX: the copy step disappears.
    ```
 
 4. **Use it.** Put `tools` on your PATH (or call `tools\houseguest.cmd`). If your key is not
-   `%USERPROFILE%\.ssh\id_ed25519` or the VM is not called `qnxvm`, set `HOUSEGUEST_KEY` / `HOUSEGUEST_VM`.
+   `%USERPROFILE%\.ssh\id_ed25519` or the VM is not called `qnxvm`, set `HOUSEGUEST_KEY` / `HOUSEGUEST_VM`
+   (Command Prompt: `set HOUSEGUEST_KEY=C:\keys\qnx_ed25519`; PowerShell:
+   `$env:HOUSEGUEST_KEY = "C:\keys\qnx_ed25519"`). Build your program on Windows with `qcc` in the folder
+   you share, then run it on QNX:
 
    ```
    cd C:\work\hello
+   qcc -Vgcc_ntox86_64 -o hello hello.c
    houseguest up
    houseguest run .\hello arg1 arg2
    houseguest status
@@ -169,16 +173,20 @@ or delete a program after it ran.
 
 ## Tests
 
-The tests run from Windows against a running VM: `tools\dev-deploy.ps1 -NoStart` copies the programs to
-`/data/home/root`, then
+The tests run from Windows against a running VM made as in the quick start, from the repository folder,
+with `QNX_SDP` and (if needed) `HOUSEGUEST_KEY` / `HOUSEGUEST_VM` set as above. First build and copy the
+programs to `/data/home/root` on QNX (`-NoStart`: do not start houseguestd from there; the tests start it
+themselves):
 
 ```
-powershell -ExecutionPolicy Bypass -File tests\run_rw.ps1      # read/write, written to tests\last_rw.log
-powershell -ExecutionPolicy Bypass -File tests\run_break.ps1   # Windows command and failures, tests\last_break.log
+powershell -ExecutionPolicy Bypass -File tools\dev-deploy.ps1 -NoStart
+powershell -ExecutionPolicy Bypass -File tests\run_rw.ps1      # about 1 minute, log in tests\last_rw.log
+powershell -ExecutionPolicy Bypass -File tests\run_break.ps1   # about 3 minutes, log in tests\last_break.log
 ```
 
-Every result is a PASS or FAIL line; a missing result, an unexpected line or a failing command counts as
-a failure. `run_rw.ps1` starts houseguestd the default way and checks: SHA-256 both ways for sizes 0 to
+The tests share folders under `tests\work\` with the VM as `hgtest`, `gwro` and `gwup` (until the VM
+stops), restart houseguestd, move the QNX clock, and `run_break.ps1` resets the VM 10 times. Every result
+is a PASS or FAIL line; a missing result, an unexpected line or a failing command counts as a failure. `run_rw.ps1` starts houseguestd the default way and checks: SHA-256 both ways for sizes 0 to
 64 MB and every size from 0 to 4097 bytes, single reads and writes around the 512 KB transfer size,
 offsets past 4 GB, append, truncate, pread/pwrite, rename, rmdir, `rm -r`, error numbers, names with
 spaces and Japanese, 1,000 files, 8 parallel writers, directory listings while 11 other threads use
