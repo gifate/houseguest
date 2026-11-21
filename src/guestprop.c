@@ -1,0 +1,94 @@
+/*
+ * Houseguest - VirtualBox guest properties client
+ * SPDX-License-Identifier: MIT
+ */
+#include <string.h>
+#include "guestprop.h"
+
+int gp_open(gp_ctx_t *g, hg_dev_t *dev)
+{
+    int rc;
+
+    g->dev = dev;
+    g->client = 0;
+    if (hg_dma_alloc(&g->buf, 8192, 0) != 0)
+        return HG_VERR_GENERAL_FAILURE;
+    rc = hg_hgcm_connect(dev, "VBoxGuestPropSvc", &g->client);
+    if (rc < 0)
+        hg_dma_free(&g->buf);
+    return rc;
+}
+
+void gp_close(gp_ctx_t *g)
+{
+    if (g->client)
+        hg_hgcm_disconnect(g->dev, g->client);
+    g->client = 0;
+    hg_dma_free(&g->buf);
+}
+
+static void pbuf(hg_parm_t *p, gp_ctx_t *g, uint32_t off, uint32_t size, uint32_t dir)
+{
+    memset(p, 0, sizeof(*p));
+    p->type = HG_HGCM_PARM_PAGELIST;
+    p->buf = &g->buf;
+    p->off = off;
+    p->size = size;
+    p->dir = dir;
+}
+
+int gp_set(gp_ctx_t *g, const char *name, const char *value)
+{
+    hg_parm_t p[2];
+    char *b = g->buf.va;
+    size_t nl = strlen(name) + 1, vl;
+    int32_t result = 0;
+    int rc;
+
+    if (nl > GP_MAX_NAME)
+        return HG_VERR_INVALID_PARAMETER;
+    memcpy(b, name, nl);
+    pbuf(&p[0], g, 0, (uint32_t)nl, HG_HGCM_DIR_TO_HOST);
+    if (value == NULL) {
+        rc = hg_hgcm_call(g->dev, g->client, GP_FN_DEL_PROP, p, 1, &result);
+    } else {
+        vl = strlen(value) + 1;
+        if (vl > GP_MAX_VALUE)
+            return HG_VERR_INVALID_PARAMETER;
+        memcpy(b + 128, value, vl);
+        pbuf(&p[1], g, 128, (uint32_t)vl, HG_HGCM_DIR_TO_HOST);
+        rc = hg_hgcm_call(g->dev, g->client, GP_FN_SET_PROP_VALUE, p, 2, &result);
+    }
+    return rc < 0 ? rc : result;
+}
+
+int gp_get(gp_ctx_t *g, const char *name, char *value, size_t len, uint64_t *ts_ns)
+{
+    hg_parm_t p[4];
+    char *b = g->buf.va;
+    size_t nl = strlen(name) + 1;
+    int32_t result = 0;
+    int rc;
+
+    if (nl > GP_MAX_NAME)
+        return HG_VERR_INVALID_PARAMETER;
+    memcpy(b, name, nl);
+    memset(b + 128, 0, 4096);
+    pbuf(&p[0], g, 0, (uint32_t)nl, HG_HGCM_DIR_TO_HOST);
+    pbuf(&p[1], g, 128, 4096, HG_HGCM_DIR_FROM_HOST);
+    memset(&p[2], 0, sizeof(p[2]));
+    p[2].type = HG_HGCM_PARM_64BIT;
+    memset(&p[3], 0, sizeof(p[3]));
+    p[3].type = HG_HGCM_PARM_32BIT;
+    rc = hg_hgcm_call(g->dev, g->client, GP_FN_GET_PROP, p, 4, &result);
+    if (rc < 0)
+        return rc;
+    if (result >= 0) {
+        /* buffer holds "value\0flags\0" */
+        strncpy(value, b + 128, len - 1);
+        value[len - 1] = '\0';
+        if (ts_ns)
+            *ts_ns = p[2].v64;
+    }
+    return result;
+}

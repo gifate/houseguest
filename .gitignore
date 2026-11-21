@@ -1,0 +1,3 @@
+# build output (QNX binaries are not redistributed here)
+out/
+tests/last_rw.log

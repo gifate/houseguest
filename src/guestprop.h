@@ -1,0 +1,29 @@
+/*
+ * Houseguest - VirtualBox guest properties (HGCM service "VBoxGuestPropSvc")
+ * SPDX-License-Identifier: MIT
+ */
+#ifndef HOUSEGUEST_GUESTPROP_H
+#define HOUSEGUEST_GUESTPROP_H
+
+#include <stdint.h>
+#include "vmmdev.h"
+
+#define GP_FN_GET_PROP        1
+#define GP_FN_SET_PROP_VALUE  3
+#define GP_FN_DEL_PROP        4
+
+#define GP_MAX_NAME   64
+#define GP_MAX_VALUE  1024
+
+typedef struct {
+    hg_dev_t *dev;
+    uint32_t  client;
+    hg_dma_t  buf;     /* 8 KB scratch */
+} gp_ctx_t;
+
+int  gp_open(gp_ctx_t *g, hg_dev_t *dev);
+void gp_close(gp_ctx_t *g);
+int  gp_set(gp_ctx_t *g, const char *name, const char *value);   /* value NULL = delete */
+int  gp_get(gp_ctx_t *g, const char *name, char *value, size_t len, uint64_t *ts_ns);
+
+#endif

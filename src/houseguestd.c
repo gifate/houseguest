@@ -1,0 +1,1272 @@
+/*
+ * houseguestd - VirtualBox guest services for QNX 8.0
+ * SPDX-License-Identifier: MIT
+ *
+ * Owns the VMMDev (PCI 80EE:CAFE), takes its interrupt as a pulse, and
+ * serves the host's shared folders as a resource manager under /host:
+ *
+ *     /host/<share>/<path>      read / write / create / mkdir / rm / rename
+ *
+ * usage: houseguestd [-d] [-v] [-m /host]
+ *     -d   stay in the foreground (default: become a daemon)
+ *     -v   log each request to stderr
+ *     -m   mount point (default /host)
+ */
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+#include <dirent.h>
+#include <sys/stat.h>
+#include <sys/neutrino.h>
+#include <sys/procmgr.h>
+
+struct hg_ocb;
+#define THREAD_POOL_PARAM_T dispatch_context_t
+#define RESMGR_OCB_T  struct hg_ocb
+#define IOFUNC_OCB_T  struct hg_ocb
+#include <sys/iofunc.h>
+#include <sys/dispatch.h>
+
+#include "vmmdev.h"
+#include "guestprop.h"
+#include "shfl.h"
+
+#define HG_VERSION   "0.1.0"
+#define MAX_CTX      16
+#define MAX_SHARES   64
+
+/* ------------------------------------------------------------------ */
+
+enum { K_TOP, K_DIR, K_FILE };
+
+typedef struct {
+    char    *name;
+    ino_t    ino;
+    mode_t   mode;
+} hg_dent_t;
+
+/* one per open path; shared by the OCBs made from it (dup, mmap) and
+ * freed when the last of them closes */
+typedef struct hg_attr {
+    iofunc_attr_t a;          /* must be first */
+    int           kind;
+    uint32_t      root;
+    char         *hpath;      /* path inside the share ("/a/b") */
+    int           ro;         /* share is read-only */
+} hg_attr_t;
+
+typedef struct hg_ocb {
+    iofunc_ocb_t  o;          /* must be first */
+    uint64_t      handle;     /* host handle, SF_HANDLE_NIL if none */
+    int           append;
+    hg_dent_t    *dents;      /* directory snapshot (filled on first read) */
+    unsigned      ndents;
+    int           dents_ok;
+    int           listed;     /* host handle already enumerated once */
+    int           lazy;       /* no lasting host handle: open per read (mmap OCBs) */
+} hg_ocb_t;
+
+#define GA(ocb) ((hg_attr_t *)(ocb)->o.attr)
+
+static hg_ocb_t *hg_ocb_calloc(resmgr_context_t *ctp, iofunc_attr_t *attr);
+static void hg_ocb_free(hg_ocb_t *o);
+static iofunc_funcs_t hg_ocb_funcs = { 2, hg_ocb_calloc, hg_ocb_free, NULL, NULL, NULL };
+static iofunc_mount_t hg_mount = { .funcs = &hg_ocb_funcs, .blocksize = 65536 };
+
+static hg_dev_t       dev;
+static uint32_t       sf_client;
+static volatile unsigned unblocked_ops;   /* reads/writes cut short by a signal */
+static const char    *mountpoint = "/host";
+static int            verbose;
+static iofunc_attr_t  top_attr;
+static resmgr_connect_funcs_t cfuncs;
+static resmgr_io_funcs_t      ifuncs;
+
+static struct { char name[256]; uint32_t root; int ro; } shares[MAX_SHARES];
+static unsigned nshares;
+static pthread_mutex_t share_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void logv(const char *fmt, ...)
+{
+    va_list ap;
+    if (!verbose)
+        return;
+    va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+}
+
+/* ------------------------------------------------------------------ */
+/* per-request scratch (physically contiguous, one per active thread)  */
+
+static sf_ctx_t       *ctx_free[MAX_CTX];
+static unsigned        ctx_nfree, ctx_total;
+static pthread_mutex_t ctx_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  ctx_cond = PTHREAD_COND_INITIALIZER;
+
+static sf_ctx_t *ctx_get(void)
+{
+    sf_ctx_t *c = NULL;
+
+    pthread_mutex_lock(&ctx_lock);
+    for (;;) {
+        if (ctx_nfree > 0) {
+            c = ctx_free[--ctx_nfree];
+            break;
+        }
+        if (ctx_total < MAX_CTX) {
+            ctx_total++;
+            pthread_mutex_unlock(&ctx_lock);
+            c = malloc(sizeof(*c));
+            if (c && sf_ctx_init(c, &dev, sf_client) != 0) {
+                free(c);
+                c = NULL;
+            }
+            if (c == NULL) {
+                pthread_mutex_lock(&ctx_lock);
+                ctx_total--;
+                pthread_mutex_unlock(&ctx_lock);
+            }
+            return c;
+        }
+        pthread_cond_wait(&ctx_cond, &ctx_lock);
+    }
+    pthread_mutex_unlock(&ctx_lock);
+    return c;
+}
+
+static void ctx_put(sf_ctx_t *c)
+{
+    pthread_mutex_lock(&ctx_lock);
+    ctx_free[ctx_nfree++] = c;
+    pthread_cond_signal(&ctx_cond);
+    pthread_mutex_unlock(&ctx_lock);
+}
+
+/* ------------------------------------------------------------------ */
+/* helpers                                                             */
+
+/* "share/a/./b/../c" -> share="share", rest="/a/c"; returns -1 if bad */
+static int split_path(const char *in, char *share, size_t slen, char *rest, size_t rlen)
+{
+    char tmp[PATH_MAX];
+    char *comp[PATH_MAX / 2];
+    unsigned n = 0, i;
+    char *s, *save = NULL;
+    size_t used;
+
+    if (strlen(in) >= sizeof(tmp))
+        return -1;
+    strcpy(tmp, in);
+    for (s = strtok_r(tmp, "/", &save); s; s = strtok_r(NULL, "/", &save)) {
+        if (strcmp(s, ".") == 0)
+            continue;
+        if (strcmp(s, "..") == 0) {
+            if (n > 1)
+                n--;
+            continue;
+        }
+        comp[n++] = s;
+    }
+    share[0] = '\0';
+    strcpy(rest, "/");
+    if (n == 0)
+        return 0;
+    if (strlen(comp[0]) >= slen)
+        return -1;
+    strcpy(share, comp[0]);
+    used = 0;
+    rest[0] = '\0';
+    for (i = 1; i < n; i++) {
+        size_t l = strlen(comp[i]);
+        if (used + l + 2 > rlen)
+            return -1;
+        rest[used++] = '/';
+        memcpy(rest + used, comp[i], l);
+        used += l;
+    }
+    if (used == 0)
+        rest[used++] = '/';
+    rest[used] = '\0';
+    return 0;
+}
+
+/* Is the share writable? The host checks writability whenever a create
+ * could make something new; opening the (always existing) root directory
+ * with "create if new" asks that question without changing anything. */
+static int probe_readonly(sf_ctx_t *c, uint32_t root)
+{
+    sf_createparms_t cp;
+    int rc;
+
+    memset(&cp, 0, sizeof(cp));
+    rc = sf_create(c, root, "/", SF_CF_DIRECTORY | SF_CF_ACT_OPEN_IF_EXISTS |
+                   SF_CF_ACT_CREATE_IF_NEW | SF_CF_ACCESS_READ, &cp);
+    if (rc >= 0 && cp.handle != SF_HANDLE_NIL)
+        sf_close(c, root, cp.handle);
+    return rc == -113;             /* VERR_WRITE_PROTECT */
+}
+
+static int share_root2(sf_ctx_t *c, const char *name, uint32_t *root, int *ro)
+{
+    unsigned i;
+    int rc, r = 0;
+
+    pthread_mutex_lock(&share_lock);
+    for (i = 0; i < nshares; i++) {
+        if (strcasecmp(shares[i].name, name) == 0) {
+            *root = shares[i].root;
+            if (ro)
+                *ro = shares[i].ro;
+            pthread_mutex_unlock(&share_lock);
+            return 0;
+        }
+    }
+    rc = sf_map_folder(c, name, root);
+    if (rc >= 0) {
+        r = probe_readonly(c, *root);
+        if (nshares < MAX_SHARES) {
+            snprintf(shares[nshares].name, sizeof(shares[nshares].name), "%s", name);
+            shares[nshares].root = *root;
+            shares[nshares].ro = r;
+            nshares++;
+        }
+        if (ro)
+            *ro = r;
+    }
+    pthread_mutex_unlock(&share_lock);
+    logv("map %s -> %s root=%u%s\n", name, hg_rc_str(rc), *root, r ? " (read-only)" : "");
+    return rc < 0 ? sf_errno(rc) : 0;
+}
+
+static int share_root(sf_ctx_t *c, const char *name, uint32_t *root)
+{
+    return share_root2(c, name, root, NULL);
+}
+
+static ino_t path_ino(uint32_t root, const char *p)
+{
+    uint64_t h = 1469598103934665603ull ^ root;
+    for (; *p; p++)
+        h = (h ^ (unsigned char)*p) * 1099511628211ull;
+    return (ino_t)(h & 0x7fffffffffffffffull) | 1;
+}
+
+static mode_t host_mode(uint32_t m)
+{
+    mode_t perm = m & 07777;
+    switch (m & SF_TYPE_MASK) {
+    case SF_TYPE_DIRECTORY: return S_IFDIR | (perm ? perm : 0777);
+    case SF_TYPE_SYMLINK:   return S_IFLNK | 0777;
+    default:                return S_IFREG | (perm ? perm : 0666);
+    }
+}
+
+static void fill_attr(iofunc_attr_t *a, uint32_t root, const char *hp, const sf_objinfo_t *in)
+{
+    a->mode = host_mode(in->mode);
+    a->nbytes = S_ISDIR(a->mode) ? 0 : in->size;
+    a->mtime = (time_t)(in->mtime_ns / 1000000000ll);
+    a->atime = (time_t)(in->atime_ns / 1000000000ll);
+    a->ctime = (time_t)((in->ctime_ns ? in->ctime_ns : in->mtime_ns) / 1000000000ll);
+    a->uid = 0;
+    a->gid = 0;
+    a->nlink = S_ISDIR(a->mode) ? 2 : 1;
+    a->inode = path_ino(root, hp);
+}
+
+/* refresh size/times from the host for an open file */
+static int refresh(sf_ctx_t *c, hg_ocb_t *o)
+{
+    sf_objinfo_t info;
+    uint32_t len = sizeof(info);
+    int rc;
+
+    if (o->handle == SF_HANDLE_NIL || GA(o)->kind != K_FILE)
+        return 0;
+    memset(&info, 0, sizeof(info));
+    rc = sf_info(c, GA(o)->root, o->handle, SF_INFO_GET | SF_INFO_FILE, &info, &len);
+    if (rc < 0)
+        return sf_errno(rc);
+    fill_attr(&GA(o)->a, GA(o)->root, GA(o)->hpath, &info);
+    if (GA(o)->ro)
+        GA(o)->a.mode &= ~(mode_t)0222;
+    return 0;
+}
+
+static int unblock_requested(resmgr_context_t *ctp)
+{
+    struct _msg_info info;
+    if (MsgInfo(ctp->rcvid, &info) == -1)
+        return 1;
+    return (info.flags & _NTO_MI_UNBLOCK_REQ) != 0;
+}
+
+static void free_dents(hg_ocb_t *o)
+{
+    unsigned i;
+    for (i = 0; i < o->ndents; i++)
+        free(o->dents[i].name);
+    free(o->dents);
+    o->dents = NULL;
+    o->ndents = 0;
+    o->dents_ok = 0;
+}
+
+static int add_dent(hg_ocb_t *o, unsigned *cap, const char *name, size_t nl, ino_t ino, mode_t mode)
+{
+    if (o->ndents == *cap) {
+        unsigned nc = *cap ? *cap * 2 : 64;
+        hg_dent_t *d = realloc(o->dents, nc * sizeof(*d));
+        if (d == NULL)
+            return ENOMEM;
+        o->dents = d;
+        *cap = nc;
+    }
+    o->dents[o->ndents].name = strndup(name, nl);
+    if (o->dents[o->ndents].name == NULL)
+        return ENOMEM;
+    o->dents[o->ndents].ino = ino;
+    o->dents[o->ndents].mode = mode;
+    o->ndents++;
+    return 0;
+}
+
+/* take a snapshot of the directory (host keeps the enumeration state per handle) */
+static int load_dents(sf_ctx_t *c, hg_ocb_t *o)
+{
+    unsigned cap = 0;
+    int rc, err;
+
+    free_dents(o);
+    if (GA(o)->kind == K_TOP) {
+        sf_mapping_t m[MAX_SHARES];
+        uint32_t n = MAX_SHARES, i;
+        if ((err = add_dent(o, &cap, ".", 1, GA(o)->a.inode, S_IFDIR)) ||
+            (err = add_dent(o, &cap, "..", 2, 1, S_IFDIR)))
+            return err;
+        rc = sf_query_mappings(c, m, &n);
+        if (rc < 0)
+            return sf_errno(rc);
+        for (i = 0; i < n; i++) {
+            char name[256];
+            if (sf_query_map_name(c, m[i].root, name, sizeof(name)) >= 0 &&
+                (err = add_dent(o, &cap, name, strlen(name), path_ino(m[i].root, "/"), S_IFDIR)))
+                return err;
+        }
+        o->dents_ok = 1;
+        return 0;
+    }
+    if (o->handle == SF_HANDLE_NIL)
+        return EBADF;
+    if (o->listed) {
+        /* the host keeps one enumeration per handle: rewinddir needs a new handle */
+        sf_createparms_t cp;
+        memset(&cp, 0, sizeof(cp));
+        sf_close(c, GA(o)->root, o->handle);
+        o->handle = SF_HANDLE_NIL;
+        rc = sf_create(c, GA(o)->root, GA(o)->hpath, SF_CF_DIRECTORY | SF_CF_ACT_OPEN_IF_EXISTS |
+                       SF_CF_ACT_FAIL_IF_NEW | SF_CF_ACCESS_READ, &cp);
+        if (rc < 0 || cp.handle == SF_HANDLE_NIL)
+            return rc < 0 ? sf_errno(rc) : ENOENT;
+        o->handle = cp.handle;
+    }
+    o->listed = 1;
+    for (;;) {
+        uint32_t len = 128 * 1024, resume = 0, count = 0, k;
+        uint8_t *p;
+        rc = sf_list(c, GA(o)->root, o->handle, &len, &resume, &count);
+        if (rc == -201)           /* VERR_NO_MORE_FILES */
+            break;
+        if (rc < 0)
+            return sf_errno(rc);
+        p = sf_data(c);
+        for (k = 0; k < count; k++) {
+            sf_dirinfo_t *d = (sf_dirinfo_t *)p;
+            char full[PATH_MAX];
+            snprintf(full, sizeof(full), "%s/%.*s", strcmp(GA(o)->hpath, "/") ? GA(o)->hpath : "",
+                     d->name.length, d->name.utf8);
+            err = add_dent(o, &cap, d->name.utf8, d->name.length,
+                           path_ino(GA(o)->root, full), host_mode(d->info.mode));
+            if (err)
+                return err;
+            p += SF_DIRINFO_NAME_OFF + d->name.size;
+        }
+        if (count == 0)
+            break;
+    }
+    o->dents_ok = 1;
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* connect handlers                                                    */
+
+static int lookup1(sf_ctx_t *c, uint32_t root, const char *hp, sf_createparms_t *cp)
+{
+    int rc;
+    memset(cp, 0, sizeof(*cp));
+    rc = sf_create(c, root, hp, SF_CF_LOOKUP | SF_CF_ACT_OPEN_IF_EXISTS | SF_CF_ACT_FAIL_IF_NEW, cp);
+    if (rc < 0)
+        return sf_errno(rc);
+    return cp->result == SF_FILE_EXISTS ? 0 : ENOENT;
+}
+
+/* 0 = exists. ENOENT, or ENOTDIR when a parent component is a file
+ * (Windows reports both as "path not found"). cp->result is kept. */
+static int lookup(sf_ctx_t *c, uint32_t root, const char *hp, sf_createparms_t *cp)
+{
+    char parent[PATH_MAX];
+    sf_createparms_t pp;
+    char *s;
+    int err = lookup1(c, root, hp, cp);
+
+    if (err != ENOENT || cp->result != SF_PATH_NOT_FOUND)
+        return err;
+    snprintf(parent, sizeof(parent), "%s", hp);
+    while ((s = strrchr(parent, '/')) != NULL && s != parent) {
+        *s = '\0';
+        if (lookup1(c, root, parent, &pp) == 0)
+            return ((pp.info.mode & SF_TYPE_MASK) == SF_TYPE_DIRECTORY) ? ENOENT : ENOTDIR;
+    }
+    return ENOENT;
+}
+
+static int do_open(resmgr_context_t *ctp, io_open_t *msg, sf_ctx_t *c)
+{
+    char share[256], rest[PATH_MAX];
+    unsigned ioflag = msg->connect.ioflag;
+    /* exec (the program loader) reads the file: treat it as read access */
+    unsigned acc = (ioflag & (_IO_FLAG_RD | _IO_FLAG_WR)) | ((ioflag & _IO_FLAG_EX) ? _IO_FLAG_RD : 0);
+    sf_createparms_t cp;
+    hg_ocb_t *o;
+    hg_attr_t *at;
+    uint32_t root = 0;
+    int err, rc, ro = 0;
+
+    if (split_path(msg->connect.path, share, sizeof(share), rest, sizeof(rest)) != 0)
+        return ENAMETOOLONG;
+
+    o = calloc(1, sizeof(*o));
+    at = calloc(1, sizeof(*at));
+    if (o == NULL || at == NULL) {
+        free(o);
+        free(at);
+        return ENOMEM;
+    }
+    o->handle = SF_HANDLE_NIL;
+    o->o.attr = &at->a;            /* GA(o) is valid from here on */
+
+    if (share[0] == '\0') {
+        /* the mount point itself: a directory of shares */
+        if (acc & _IO_FLAG_WR) {
+            err = EISDIR;
+            goto fail;
+        }
+        iofunc_attr_init(&GA(o)->a, S_IFDIR | 0555, &top_attr, NULL);
+        GA(o)->a.mount = &hg_mount;
+        GA(o)->a.inode = 1;
+        GA(o)->a.nlink = 2;
+        GA(o)->a.mtime = GA(o)->a.atime = GA(o)->a.ctime = top_attr.mtime;
+        GA(o)->kind = K_TOP;
+        GA(o)->hpath = strdup("/");
+        goto bind;
+    }
+
+    if ((err = share_root2(c, share, &root, &ro)) != 0)
+        goto fail;
+    GA(o)->root = root;
+    GA(o)->ro = ro;
+    GA(o)->hpath = strdup(rest);
+    iofunc_attr_init(&GA(o)->a, S_IFREG | 0666, &top_attr, NULL);
+    GA(o)->a.mount = &hg_mount;
+
+    err = lookup(c, root, rest, &cp);
+    if (ro && ((acc & _IO_FLAG_WR) || (err == ENOENT && (ioflag & O_CREAT)))) {
+        err = (err == 0 || err == ENOENT) ? EROFS : err;
+        goto fail;
+    }
+    if (err == ENOENT && cp.result != SF_PATH_NOT_FOUND && (ioflag & O_CREAT)) {
+        /* create a new file */
+        uint32_t fl = SF_CF_ACT_CREATE_IF_NEW | SF_CF_ACT_FAIL_IF_EXISTS | SF_CF_ACCESS_ATTR_READWRITE;
+        fl |= (acc & _IO_FLAG_WR) ? ((acc & _IO_FLAG_RD) ? SF_CF_ACCESS_READWRITE : SF_CF_ACCESS_WRITE)
+                                  : SF_CF_ACCESS_READ;
+        if (ioflag & O_APPEND)
+            fl |= SF_CF_ACCESS_APPEND;
+        memset(&cp, 0, sizeof(cp));
+        cp.info.mode = SF_TYPE_FILE | (msg->connect.mode & 0777);
+        rc = sf_create(c, root, rest, fl, &cp);
+        logv("create %s -> %s result=%u\n", rest, hg_rc_str(rc), cp.result);
+        if (rc < 0) {
+            err = sf_errno(rc);
+            goto fail;
+        }
+        if (cp.handle == SF_HANDLE_NIL) {
+            err = (cp.result == SF_FILE_EXISTS) ? EEXIST : ENOENT;
+            goto fail;
+        }
+        o->handle = cp.handle;
+        GA(o)->kind = K_FILE;
+        fill_attr(&GA(o)->a, root, rest, &cp.info);
+        goto bind;
+    }
+    if (err)
+        goto fail;
+    if ((ioflag & O_CREAT) && (ioflag & O_EXCL)) {
+        err = EEXIST;
+        goto fail;
+    }
+    fill_attr(&GA(o)->a, root, rest, &cp.info);
+
+    if (S_ISDIR(GA(o)->a.mode)) {
+        GA(o)->kind = K_DIR;
+        if (acc & _IO_FLAG_WR) {
+            err = EISDIR;
+            goto fail;
+        }
+        if (acc & _IO_FLAG_RD) {
+            memset(&cp, 0, sizeof(cp));
+            rc = sf_create(c, root, rest, SF_CF_DIRECTORY | SF_CF_ACT_OPEN_IF_EXISTS |
+                           SF_CF_ACT_FAIL_IF_NEW | SF_CF_ACCESS_READ, &cp);
+            if (rc < 0 || cp.handle == SF_HANDLE_NIL) {
+                err = rc < 0 ? sf_errno(rc) : ENOENT;
+                goto fail;
+            }
+            o->handle = cp.handle;
+        }
+    } else {
+        GA(o)->kind = K_FILE;
+        if (acc) {
+            uint32_t fl = SF_CF_ACT_FAIL_IF_NEW | SF_CF_ACCESS_ATTR_READWRITE;
+            fl |= ((ioflag & O_TRUNC) && (acc & _IO_FLAG_WR)) ? SF_CF_ACT_OVERWRITE_IF_EXISTS
+                                                              : SF_CF_ACT_OPEN_IF_EXISTS;
+            fl |= (acc & _IO_FLAG_WR) ? ((acc & _IO_FLAG_RD) ? SF_CF_ACCESS_READWRITE : SF_CF_ACCESS_WRITE)
+                                      : SF_CF_ACCESS_READ;
+            if (ioflag & O_APPEND)
+                fl |= SF_CF_ACCESS_APPEND;
+            if (!(acc & _IO_FLAG_WR))
+                fl = (fl & ~SF_CF_ACCESS_ATTR_READWRITE) | SF_CF_ACCESS_ATTR_READ;
+            memset(&cp, 0, sizeof(cp));
+            rc = sf_create(c, root, rest, fl, &cp);
+            logv("open %s fl=0x%x -> %s result=%u\n", rest, fl, hg_rc_str(rc), cp.result);
+            if (rc < 0 || cp.handle == SF_HANDLE_NIL) {
+                err = rc < 0 ? sf_errno(rc) : ENOENT;
+                goto fail;
+            }
+            o->handle = cp.handle;
+            fill_attr(&GA(o)->a, root, rest, &cp.info);
+        }
+    }
+
+bind:
+    if (GA(o)->ro)
+        GA(o)->a.mode &= ~(mode_t)0222;
+    o->append = (ioflag & O_APPEND) != 0;
+    err = iofunc_ocb_attach(ctp, msg, (iofunc_ocb_t *)o, &GA(o)->a, &ifuncs);
+    if (err == EOK) {
+        /* the loader reads and maps a program opened for exec */
+        if ((ioflag & _IO_FLAG_EX) && o->handle != SF_HANDLE_NIL)
+            o->o.ioflag |= _IO_FLAG_RD;
+        return EOK;
+    }
+fail:
+    if (o->handle != SF_HANDLE_NIL)
+        sf_close(c, GA(o)->root, o->handle);
+    free(at->hpath);
+    free(at);
+    free(o);
+    return err;
+}
+
+static int hg_open(resmgr_context_t *ctp, io_open_t *msg, RESMGR_HANDLE_T *handle, void *extra)
+{
+    sf_ctx_t *c = ctx_get();
+    int err;
+
+    if (c == NULL)
+        return ENOMEM;
+    err = do_open(ctp, msg, c);
+    ctx_put(c);
+    logv("open '%s' ioflag=0x%x -> %d\n", msg->connect.path, msg->connect.ioflag, err);
+    return err;
+}
+
+/* resolve a connect path to (root, host path); top-level share names cannot be changed */
+static int resolve(sf_ctx_t *c, const char *path, uint32_t *root, char *rest, size_t rlen)
+{
+    char share[256];
+    int err;
+
+    if (split_path(path, share, sizeof(share), rest, rlen) != 0)
+        return ENAMETOOLONG;
+    if (share[0] == '\0' || strcmp(rest, "/") == 0)
+        return EPERM;
+    if ((err = share_root(c, share, root)) != 0)
+        return err;
+    return 0;
+}
+
+static int hg_mknod(resmgr_context_t *ctp, io_mknod_t *msg, RESMGR_HANDLE_T *handle, void *reserved)
+{
+    sf_ctx_t *c;
+    char rest[PATH_MAX];
+    uint32_t root;
+    sf_createparms_t cp;
+    int err, rc;
+
+    if (!S_ISDIR(msg->connect.mode))
+        return ENOTSUP;
+    if ((c = ctx_get()) == NULL)
+        return ENOMEM;
+    err = resolve(c, msg->connect.path, &root, rest, sizeof(rest));
+    if (err == EPERM)
+        err = EEXIST;
+    if (err == 0) {
+        memset(&cp, 0, sizeof(cp));
+        cp.info.mode = SF_TYPE_DIRECTORY | (msg->connect.mode & 0777);
+        rc = sf_create(c, root, rest, SF_CF_DIRECTORY | SF_CF_ACT_CREATE_IF_NEW |
+                       SF_CF_ACT_FAIL_IF_EXISTS | SF_CF_ACCESS_READ, &cp);
+        if (rc < 0)
+            err = sf_errno(rc);
+        else if (cp.handle == SF_HANDLE_NIL)
+            err = (cp.result == SF_FILE_EXISTS) ? EEXIST : ENOENT;
+        else
+            sf_close(c, root, cp.handle);
+    }
+    ctx_put(c);
+    logv("mkdir '%s' -> %d\n", msg->connect.path, err);
+    return err;
+}
+
+static int hg_unlink(resmgr_context_t *ctp, io_unlink_t *msg, RESMGR_HANDLE_T *handle, void *reserved)
+{
+    sf_ctx_t *c;
+    char rest[PATH_MAX];
+    uint32_t root;
+    sf_createparms_t cp;
+    int err, rc;
+
+    if ((c = ctx_get()) == NULL)
+        return ENOMEM;
+    err = resolve(c, msg->connect.path, &root, rest, sizeof(rest));
+    if (err == 0)
+        err = lookup(c, root, rest, &cp);
+    if (err == 0) {
+        int isdir = (cp.info.mode & SF_TYPE_MASK) == SF_TYPE_DIRECTORY;
+        if (isdir && !S_ISDIR(msg->connect.mode))
+            err = EPERM;           /* unlink() on a directory */
+        else if (!isdir && S_ISDIR(msg->connect.mode))
+            err = ENOTDIR;         /* rmdir() on a file */
+        else {
+            rc = sf_remove(c, root, rest, isdir ? SF_REMOVE_DIR : SF_REMOVE_FILE);
+            if (rc < 0)
+                err = sf_errno(rc);
+        }
+    }
+    ctx_put(c);
+    logv("unlink '%s' mode=0%o -> %d\n", msg->connect.path, msg->connect.mode, err);
+    return err;
+}
+
+static int hg_rename(resmgr_context_t *ctp, io_rename_t *msg, RESMGR_HANDLE_T *handle,
+                     io_rename_extra_t *extra)
+{
+    sf_ctx_t *c;
+    char src[PATH_MAX], dst[PATH_MAX];
+    const char *sp = extra->path;
+    size_t ml = strlen(mountpoint);
+    uint32_t sroot, droot;
+    sf_createparms_t cp;
+    int err, rc;
+
+    /* the source arrives as an absolute path; strip our mount point */
+    if (strncmp(sp, mountpoint, ml) == 0 && (sp[ml] == '/' || sp[ml] == '\0'))
+        sp += ml;
+    while (*sp == '/')
+        sp++;
+    if ((c = ctx_get()) == NULL)
+        return ENOMEM;
+    err = resolve(c, sp, &sroot, src, sizeof(src));
+    if (err == 0)
+        err = resolve(c, msg->connect.path, &droot, dst, sizeof(dst));
+    if (err == 0 && sroot != droot)
+        err = EXDEV;
+    if (err == 0)
+        err = lookup(c, sroot, src, &cp);
+    if (err == 0) {
+        int isdir = (cp.info.mode & SF_TYPE_MASK) == SF_TYPE_DIRECTORY;
+        rc = sf_rename(c, sroot, src, dst, (isdir ? SF_RENAME_DIR : SF_RENAME_FILE) | SF_RENAME_REPLACE);
+        if (rc < 0)
+            err = sf_errno(rc);
+    }
+    ctx_put(c);
+    logv("rename '%s' -> '%s' -> %d\n", extra->path, msg->connect.path, err);
+    return err;
+}
+
+/* ------------------------------------------------------------------ */
+/* I/O handlers                                                        */
+
+static int read_dir(resmgr_context_t *ctp, io_read_t *msg, hg_ocb_t *o, sf_ctx_t *c, size_t nbytes)
+{
+    uint8_t *buf = sf_data(c);
+    size_t cap = nbytes < SF_CTX_DATALEN ? nbytes : SF_CTX_DATALEN, used = 0;
+    off_t idx = o->o.offset;
+    int err;
+
+    if (idx == 0 || !o->dents_ok) {
+        if ((err = load_dents(c, o)) != 0)
+            return err;
+    }
+    while ((size_t)idx < o->ndents) {
+        hg_dent_t *e = &o->dents[idx];
+        size_t nl = strlen(e->name);
+        size_t rec = (offsetof(struct dirent, d_name) + nl + 1 + 7) & ~(size_t)7;
+        struct dirent *d = (struct dirent *)(buf + used);
+        if (used + rec > cap)
+            break;
+        memset(d, 0, rec);
+        d->d_ino = e->ino;
+        d->d_offset = idx;
+        d->d_reclen = (int16_t)rec;
+        d->d_namelen = (int16_t)nl;
+        memcpy(d->d_name, e->name, nl + 1);
+        used += rec;
+        idx++;
+    }
+    logv("readdir %s from %lld: %u entries, %zu bytes\n", GA(o)->hpath, (long long)o->o.offset,
+         (unsigned)(idx - o->o.offset), used);
+    if (used == 0 && (size_t)idx < o->ndents)
+        return EMSGSIZE;          /* buffer too small for one entry */
+    o->o.offset = idx;
+    _IO_SET_READ_NBYTES(ctp, used);
+    return _RESMGR_PTR(ctp, buf, used);
+}
+
+static int hg_read(resmgr_context_t *ctp, io_read_t *msg, RESMGR_OCB_T *o)
+{
+    sf_ctx_t *c;
+    size_t nbytes = msg->i.nbytes, done = 0;
+    uint32_t xtype = msg->i.xtype & _IO_XTYPE_MASK;
+    uint64_t h;
+    off64_t off;
+    int err, nonblock = 0;
+
+    logv("read %s kind=%d n=%zu xtype=0x%x off=%lld\n", GA(o)->hpath, GA(o)->kind, nbytes,
+         msg->i.xtype, (long long)o->o.offset);
+    if ((err = iofunc_read_verify(ctp, msg, (iofunc_ocb_t *)o, &nonblock)) != EOK)
+        return err;
+    if (xtype == _IO_XTYPE_READDIR) {     /* QNX 8 readdir() */
+        if (GA(o)->kind == K_FILE)
+            return ENOTDIR;
+        xtype = _IO_XTYPE_NONE;
+    }
+    if (xtype == _IO_XTYPE_OFFSET)
+        off = ((struct _xtype_offset *)(&msg->i + 1))->offset;
+    else if (xtype == _IO_XTYPE_NONE)
+        off = o->o.offset;
+    else
+        return ENOSYS;
+    if ((c = ctx_get()) == NULL)
+        return ENOMEM;
+
+    if (GA(o)->kind != K_FILE) {
+        err = read_dir(ctp, msg, o, c, nbytes);
+        ctx_put(c);
+        return err;
+    }
+
+    h = o->handle;
+    if (h == SF_HANDLE_NIL && o->lazy) {
+        sf_createparms_t cp;
+        int rc;
+        memset(&cp, 0, sizeof(cp));
+        rc = sf_create(c, GA(o)->root, GA(o)->hpath, SF_CF_ACT_OPEN_IF_EXISTS | SF_CF_ACT_FAIL_IF_NEW |
+                       SF_CF_ACCESS_READ | SF_CF_ACCESS_ATTR_READ, &cp);
+        if (rc < 0 || cp.handle == SF_HANDLE_NIL) {
+            ctx_put(c);
+            return rc < 0 ? sf_errno(rc) : ENOENT;
+        }
+        h = cp.handle;
+    }
+    err = EOK;
+    while (done < nbytes) {
+        uint32_t want = (uint32_t)((nbytes - done) < SF_CTX_DATALEN ? (nbytes - done) : SF_CTX_DATALEN);
+        uint32_t got = want;
+        int rc = sf_read(c, GA(o)->root, h, (uint64_t)off + done, &got);
+        if (rc < 0) {
+            if (done == 0)
+                err = sf_errno(rc);
+            break;
+        }
+        if (got == 0)
+            break;
+        if (resmgr_msgwrite(ctp, sf_data(c), got, done) == -1) {
+            err = errno;
+            break;
+        }
+        done += got;
+        if (got < want)
+            break;                 /* end of file */
+        if (done < nbytes && unblock_requested(ctp)) {
+            unblocked_ops++;
+            break;                 /* Ctrl+C: return what we have */
+        }
+    }
+    if (h != o->handle)
+        sf_close(c, GA(o)->root, h);
+    ctx_put(c);
+    if (err != EOK)
+        return err;
+    if (xtype == _IO_XTYPE_NONE)
+        o->o.offset = off + (off64_t)done;
+    if (done > 0)
+        GA(o)->a.flags |= IOFUNC_ATTR_ATIME;
+    _IO_SET_READ_NBYTES(ctp, done);
+    return _RESMGR_NPARTS(0);
+}
+
+static int hg_write(resmgr_context_t *ctp, io_write_t *msg, RESMGR_OCB_T *o)
+{
+    sf_ctx_t *c;
+    size_t nbytes = (size_t)_IO_WRITE_GET_NBYTES(msg), done = 0, hdr = sizeof(msg->i);
+    uint32_t xtype = msg->i.xtype & _IO_XTYPE_MASK;
+    off64_t off;
+    int err, nonblock = 0;
+
+    if ((err = iofunc_write_verify(ctp, msg, (iofunc_ocb_t *)o, &nonblock)) != EOK)
+        return err;
+    if (GA(o)->kind != K_FILE)
+        return EISDIR;
+    if (xtype == _IO_XTYPE_OFFSET) {
+        off = ((struct _xtype_offset *)(&msg->i + 1))->offset;
+        hdr += sizeof(struct _xtype_offset);
+    } else if (xtype == _IO_XTYPE_NONE) {
+        off = o->o.offset;
+    } else
+        return ENOSYS;
+    if ((c = ctx_get()) == NULL)
+        return ENOMEM;
+    if (o->append && xtype == _IO_XTYPE_NONE) {
+        if ((err = refresh(c, o)) != 0) {
+            ctx_put(c);
+            return err;
+        }
+        off = GA(o)->a.nbytes;
+    }
+
+    while (done < nbytes) {
+        uint32_t want = (uint32_t)((nbytes - done) < SF_CTX_DATALEN ? (nbytes - done) : SF_CTX_DATALEN);
+        uint32_t put = want;
+        int rc;
+        if (resmgr_msgget(ctp, sf_data(c), want, hdr + done) != (ssize_t)want) {
+            ctx_put(c);
+            return done ? EOK : EFAULT;
+        }
+        rc = sf_write(c, GA(o)->root, o->handle, (uint64_t)off + done, &put);
+        if (rc < 0) {
+            if (done == 0) {
+                ctx_put(c);
+                return sf_errno(rc);
+            }
+            break;
+        }
+        done += put;
+        if (put < want)
+            break;
+        if (done < nbytes && unblock_requested(ctp)) {
+            unblocked_ops++;
+            break;
+        }
+    }
+    ctx_put(c);
+    if (xtype == _IO_XTYPE_NONE)
+        o->o.offset = off + (off64_t)done;
+    if ((off64_t)(off + done) > GA(o)->a.nbytes)
+        GA(o)->a.nbytes = off + (off64_t)done;
+    if (done > 0)
+        GA(o)->a.flags |= IOFUNC_ATTR_MTIME | IOFUNC_ATTR_CTIME | IOFUNC_ATTR_DIRTY_TIME;
+    _IO_SET_WRITE_NBYTES(ctp, done);
+    return EOK;
+}
+
+static int hg_stat(resmgr_context_t *ctp, io_stat_t *msg, RESMGR_OCB_T *o)
+{
+    if (GA(o)->kind == K_FILE && o->handle != SF_HANDLE_NIL) {
+        sf_ctx_t *c = ctx_get();
+        if (c) {
+            refresh(c, o);
+            ctx_put(c);
+        }
+    }
+    GA(o)->a.flags &= ~(IOFUNC_ATTR_ATIME | IOFUNC_ATTR_MTIME | IOFUNC_ATTR_CTIME | IOFUNC_ATTR_DIRTY_TIME);
+    iofunc_stat(ctp, &GA(o)->a, &msg->o);
+    msg->o.st_blksize = 65536;
+    return _RESMGR_PTR(ctp, &msg->o, sizeof(msg->o));
+}
+
+static int hg_lseek(resmgr_context_t *ctp, io_lseek_t *msg, RESMGR_OCB_T *o)
+{
+    if (msg->i.whence == SEEK_END && GA(o)->kind == K_FILE) {
+        sf_ctx_t *c = ctx_get();
+        if (c) {
+            refresh(c, o);
+            ctx_put(c);
+        }
+    }
+    if (GA(o)->kind != K_FILE && msg->i.whence == SEEK_SET && msg->i.offset == 0)
+        o->dents_ok = 0;           /* rewinddir: take a new snapshot */
+    return iofunc_lseek_default(ctp, msg, (iofunc_ocb_t *)o);
+}
+
+static int hg_space(resmgr_context_t *ctp, io_space_t *msg, RESMGR_OCB_T *o)
+{
+    sf_ctx_t *c;
+    sf_objinfo_t info;
+    uint32_t len = sizeof(info);
+    int64_t start, size;
+    int err, nonblock = 0, rc;
+
+    if ((err = iofunc_space_verify(ctp, msg, (iofunc_ocb_t *)o, &nonblock)) != EOK)
+        return err;
+    if (GA(o)->kind != K_FILE || o->handle == SF_HANDLE_NIL)
+        return EINVAL;
+    if ((c = ctx_get()) == NULL)
+        return ENOMEM;
+    refresh(c, o);
+    switch (msg->i.whence) {
+    case SEEK_SET: start = (int64_t)msg->i.start; break;
+    case SEEK_CUR: start = o->o.offset + (int64_t)msg->i.start; break;
+    case SEEK_END: start = GA(o)->a.nbytes + (int64_t)msg->i.start; break;
+    default: ctx_put(c); return EINVAL;
+    }
+    switch (msg->i.subtype & 0xff) {
+    case F_FREESP:
+        if (msg->i.len != 0 && start + (int64_t)msg->i.len < GA(o)->a.nbytes) {
+            ctx_put(c);
+            return ENOTSUP;        /* punching holes is not supported */
+        }
+        size = start;
+        break;
+    case F_ALLOCSP:
+    case F_GROWSP:
+        size = start + (int64_t)msg->i.len;
+        if (size < GA(o)->a.nbytes)
+            size = GA(o)->a.nbytes;
+        break;
+    default:
+        ctx_put(c);
+        return EINVAL;
+    }
+    memset(&info, 0, sizeof(info));
+    info.size = size;
+    rc = sf_info(c, GA(o)->root, o->handle, SF_INFO_SET | SF_INFO_SIZE, &info, &len);
+    ctx_put(c);
+    if (rc < 0)
+        return sf_errno(rc);
+    GA(o)->a.nbytes = size;
+    msg->o = (uint64_t)size;
+    return _RESMGR_PTR(ctp, &msg->o, sizeof(msg->o));
+}
+
+static int hg_utime(resmgr_context_t *ctp, io_utime_t *msg, RESMGR_OCB_T *o)
+{
+    sf_ctx_t *c;
+    sf_objinfo_t info;
+    uint32_t len = sizeof(info);
+    int64_t a, m;
+    uint64_t h;
+    int rc;
+
+    if (GA(o)->kind == K_TOP)
+        return EOK;
+    if (GA(o)->ro)
+        return EROFS;
+    if (msg->i.type == _IO_UTIME64) {
+        struct timespec now;
+        clock_gettime(CLOCK_REALTIME, &now);
+        a = msg->i64.atime_s * 1000000000ll + msg->i64.atime_ns;
+        m = msg->i64.mtime_s * 1000000000ll + msg->i64.mtime_ns;
+#ifdef UTIME_NOW
+        if (msg->i64.atime_ns == UTIME_NOW) a = now.tv_sec * 1000000000ll + now.tv_nsec;
+        if (msg->i64.mtime_ns == UTIME_NOW) m = now.tv_sec * 1000000000ll + now.tv_nsec;
+#endif
+#ifdef UTIME_OMIT
+        if (msg->i64.atime_ns == UTIME_OMIT) a = 0;   /* 0 = leave unchanged */
+        if (msg->i64.mtime_ns == UTIME_OMIT) m = 0;
+#endif
+    } else if (msg->i.cur_flag) {
+        struct timespec ts;
+        clock_gettime(CLOCK_REALTIME, &ts);
+        a = m = ts.tv_sec * 1000000000ll + ts.tv_nsec;
+    } else {
+        a = (int64_t)msg->i.times._actime * 1000000000ll;
+        m = (int64_t)msg->i.times._modtime * 1000000000ll;
+    }
+    if ((c = ctx_get()) == NULL)
+        return ENOMEM;
+    h = o->handle;
+    if (h == SF_HANDLE_NIL || GA(o)->kind == K_DIR) {
+        /* utime(path) arrives on an open without access: use a short-lived handle */
+        sf_createparms_t cp;
+        memset(&cp, 0, sizeof(cp));
+        rc = sf_create(c, GA(o)->root, GA(o)->hpath, (GA(o)->kind == K_DIR ? SF_CF_DIRECTORY : 0) |
+                       SF_CF_ACT_OPEN_IF_EXISTS | SF_CF_ACT_FAIL_IF_NEW |
+                       SF_CF_ACCESS_READ | SF_CF_ACCESS_ATTR_READWRITE, &cp);
+        if (rc < 0 || cp.handle == SF_HANDLE_NIL) {
+            ctx_put(c);
+            return rc < 0 ? sf_errno(rc) : ENOENT;
+        }
+        h = cp.handle;
+    }
+    memset(&info, 0, sizeof(info));
+    info.atime_ns = a;
+    info.mtime_ns = m;
+    rc = sf_info(c, GA(o)->root, h, SF_INFO_SET | SF_INFO_FILE, &info, &len);
+    if (rc >= 0) {
+        GA(o)->a.mtime = (time_t)(m / 1000000000ll);
+        GA(o)->a.atime = (time_t)(a / 1000000000ll);
+    }
+    if (h != o->handle)
+        sf_close(c, GA(o)->root, h);
+    else if (rc >= 0)
+        refresh(c, o);
+    ctx_put(c);
+    return rc < 0 ? sf_errno(rc) : EOK;
+}
+
+static int hg_sync(resmgr_context_t *ctp, io_sync_t *msg, RESMGR_OCB_T *o)
+{
+    sf_ctx_t *c;
+    int rc;
+
+    if (GA(o)->kind != K_FILE || o->handle == SF_HANDLE_NIL)
+        return EOK;
+    if ((c = ctx_get()) == NULL)
+        return ENOMEM;
+    rc = sf_flush(c, GA(o)->root, o->handle);
+    ctx_put(c);
+    return rc < 0 ? sf_errno(rc) : EOK;
+}
+
+static int hg_chmod(resmgr_context_t *ctp, io_chmod_t *msg, RESMGR_OCB_T *o)
+{
+    return EOK;                    /* Windows hosts keep no Unix permissions */
+}
+
+static int hg_chown(resmgr_context_t *ctp, io_chown_t *msg, RESMGR_OCB_T *o)
+{
+    return EOK;
+}
+
+static int hg_openfd(resmgr_context_t *ctp, io_openfd_t *msg, RESMGR_OCB_T *o)
+{
+    return ENOTSUP;
+}
+
+/* OCBs the iofunc library makes on its own (mmap: the process manager keeps
+ * the file open while it is mapped, and caches programs after they exit).
+ * They hold no host handle, so Windows can still replace or delete the
+ * file; each read opens the file for just that read. */
+static hg_ocb_t *hg_ocb_calloc(resmgr_context_t *ctp, iofunc_attr_t *attr)
+{
+    hg_attr_t *at = (hg_attr_t *)attr;
+    hg_ocb_t *o = calloc(1, sizeof(*o));
+
+    if (o == NULL)
+        return NULL;
+    o->handle = SF_HANDLE_NIL;
+    o->lazy = (at->kind == K_FILE);
+    logv("ocb_calloc %s\n", at->hpath);
+    return o;
+}
+
+static void hg_ocb_free(hg_ocb_t *o)
+{
+    if (o->handle != SF_HANDLE_NIL) {
+        sf_ctx_t *c = ctx_get();
+        if (c) {
+            sf_close(c, GA(o)->root, o->handle);
+            ctx_put(c);
+        }
+        o->handle = SF_HANDLE_NIL;
+    }
+    free_dents(o);
+    free(o);
+}
+
+static int hg_close(resmgr_context_t *ctp, void *reserved, RESMGR_OCB_T *o)
+{
+    hg_attr_t *at = GA(o);
+    int last;
+
+    iofunc_attr_lock(&at->a);
+    iofunc_ocb_detach(ctp, (iofunc_ocb_t *)o);
+    last = (at->a.count == 0);
+    iofunc_attr_unlock(&at->a);
+    hg_ocb_free(o);
+    if (last) {
+        free(at->hpath);
+        free(at);
+    }
+    return EOK;
+}
+
+/* ------------------------------------------------------------------ */
+
+static gp_ctx_t gp;
+static int gp_ok;
+
+static void set_status(const char *v)
+{
+    if (gp_ok)
+        gp_set(&gp, "/Houseguest/Status", v);
+}
+
+int main(int argc, char **argv)
+{
+    dispatch_t *dpp;
+    resmgr_attr_t rattr;
+    thread_pool_attr_t tpa;
+    thread_pool_t *tpp;
+    sigset_t ss;
+    int foreground = 0, opt, rc, id, sig;
+
+    while ((opt = getopt(argc, argv, "dvm:")) != -1) {
+        switch (opt) {
+        case 'd': foreground = 1; break;
+        case 'v': verbose = 1; foreground = 1; break;
+        case 'm': mountpoint = optarg; break;
+        default:
+            fprintf(stderr, "usage: houseguestd [-d] [-v] [-m /host]\n");
+            return 2;
+        }
+    }
+
+    if (hg_dev_open(&dev, 1) != 0)
+        return 1;
+    rc = hg_report_guest_info(&dev);
+    if (rc < 0) {
+        fprintf(stderr, "houseguestd: host refused guest info (%s)\n", hg_rc_str(rc));
+        return 1;
+    }
+    if (hg_irq_start(&dev) < 0)
+        fprintf(stderr, "houseguestd: no interrupt, completions by polling\n");
+
+    rc = sf_connect(&dev, &sf_client);
+    if (rc < 0) {
+        fprintf(stderr, "houseguestd: shared folders service: %s\n", hg_rc_str(rc));
+        return 1;
+    }
+    {
+        sf_ctx_t *c = ctx_get();
+        if (c == NULL || (rc = sf_set_utf8(c)) < 0) {
+            fprintf(stderr, "houseguestd: shared folders UTF-8: %s\n", hg_rc_str(rc));
+            return 1;
+        }
+        ctx_put(c);
+    }
+
+    dpp = dispatch_create_channel(-1, DISPATCH_FLAG_NOLOCK);
+    if (dpp == NULL) {
+        perror("dispatch_create_channel");
+        return 1;
+    }
+    memset(&rattr, 0, sizeof(rattr));
+    rattr.nparts_max = 1;
+    rattr.msg_max_size = 8192;
+    iofunc_func_init(_RESMGR_CONNECT_NFUNCS, &cfuncs, _RESMGR_IO_NFUNCS, &ifuncs);
+    cfuncs.open = hg_open;
+    cfuncs.mknod = hg_mknod;
+    cfuncs.unlink = hg_unlink;
+    cfuncs.rename = hg_rename;
+    ifuncs.read = hg_read;
+    ifuncs.read64 = hg_read;
+    ifuncs.write = hg_write;
+    ifuncs.write64 = hg_write;
+    ifuncs.stat = hg_stat;
+    ifuncs.lseek = hg_lseek;
+    ifuncs.space = hg_space;
+    ifuncs.utime = hg_utime;
+    ifuncs.utime64 = hg_utime;
+    ifuncs.sync = hg_sync;
+    ifuncs.chmod = hg_chmod;
+    ifuncs.chown = hg_chown;
+    ifuncs.openfd = hg_openfd;
+    ifuncs.close_ocb = hg_close;
+
+    iofunc_attr_init(&top_attr, S_IFDIR | 0555, NULL, NULL);
+    top_attr.mount = &hg_mount;
+    top_attr.inode = 1;
+    top_attr.mtime = top_attr.atime = top_attr.ctime = time(NULL);
+    id = resmgr_attach(dpp, &rattr, mountpoint, _FTYPE_ANY, _RESMGR_FLAG_DIR,
+                       &cfuncs, &ifuncs, &top_attr);
+    if (id == -1) {
+        fprintf(stderr, "houseguestd: resmgr_attach %s: %s\n", mountpoint, strerror(errno));
+        return 1;
+    }
+
+    sigemptyset(&ss);
+    sigaddset(&ss, SIGTERM);
+    sigaddset(&ss, SIGINT);
+    sigaddset(&ss, SIGHUP);
+    pthread_sigmask(SIG_BLOCK, &ss, NULL);
+
+    if (!foreground && procmgr_daemon(EXIT_SUCCESS, PROCMGR_DAEMON_NOCLOSE | PROCMGR_DAEMON_NODEVNULL) == -1) {
+        perror("procmgr_daemon");
+        return 1;
+    }
+
+    memset(&tpa, 0, sizeof(tpa));
+    tpa.handle = dpp;
+    tpa.context_alloc = dispatch_context_alloc;
+    tpa.block_func = dispatch_block;
+    tpa.unblock_func = dispatch_unblock;
+    tpa.handler_func = dispatch_handler;
+    tpa.context_free = dispatch_context_free;
+    tpa.lo_water = 2;
+    tpa.increment = 1;
+    tpa.hi_water = 8;
+    tpa.maximum = MAX_CTX;
+    tpp = thread_pool_create(&tpa, 0);
+    if (tpp == NULL) {
+        perror("thread_pool_create");
+        return 1;
+    }
+    if (thread_pool_start(tpp) != EOK) {
+        perror("thread_pool_start");
+        return 1;
+    }
+
+    gp_ok = gp_open(&gp, &dev) >= 0;
+    set_status("ready");
+    if (gp_ok)
+        gp_set(&gp, "/Houseguest/Version", HG_VERSION);
+    fprintf(stderr, "houseguestd %s: %s ready (VirtualBox %u.%u.%u, irq %d%s)\n", HG_VERSION,
+            mountpoint, dev.host_major, dev.host_minor, dev.host_build, dev.irq,
+            dev.use_irq ? "" : ", polling");
+
+    for (;;) {
+        if (sigwait(&ss, &sig) != 0)
+            continue;
+        if (sig != SIGHUP)
+            break;
+        fprintf(stderr, "stats: irq=%u waits=%u slow=%u use_irq=%d filter_rc=%d ctx=%u unblocked=%u\n",
+                dev.irq_count, dev.waits, dev.slow_waits, dev.use_irq, dev.filter_rc, ctx_total,
+                unblocked_ops);
+    }
+    resmgr_detach(dpp, id, _RESMGR_DETACH_ALL);
+    set_status("stopped");
+    if (gp_ok)
+        gp_close(&gp);
+    hg_hgcm_disconnect(&dev, sf_client);
+    return 0;
+}
