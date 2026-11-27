@@ -86,6 +86,17 @@ function Get-HgPlainTemp([string]$repo, [string]$image = "") {
     return ""
 }
 
+# Point TEMP, TMP and TMPDIR of this process (and of the programs it starts) to Get-HgPlainTemp's folder when
+# they are not plain; returns the note to print, or $null. houseguest test uses it: the test scripts compile
+# small helpers with Add-Type, whose compiler cannot use a TEMP folder with a letter outside the ANSI code page
+# (an e with an acute accent on a Japanese PC: "the directory name is invalid"; tests\check_temp.ps1).
+function Use-HgPlainTemp([string]$repo, [string]$image = "") {
+    $tmp = Get-HgPlainTemp $repo $image
+    if ($tmp) { $env:TEMP = $tmp; $env:TMP = $tmp; $env:TMPDIR = $tmp; return "note: TEMP, TMP or TMPDIR has a space or a non-ASCII letter, which the test scripts may not be able to use; using $tmp for all three here" }
+    if ($tmp -eq "") { return "note: TEMP or TMP has a space or a non-ASCII letter, and there is no plain folder for it; if a test script says 'Cannot add type', mkdir C:\qnxtmp, then set TEMP=C:\qnxtmp and set TMP=C:\qnxtmp, and run it again" }
+    return $null
+}
+
 # Run a command line in the SDP environment ($sdp: the SDP folder, or "env" where qnxsdp-env.bat already ran)
 # with VirtualBox on PATH, in folder $dir. One .bat: %PATH% must expand after the SDP set it. TEMP, TMP and
 # TMPDIR point to a plain folder when theirs is not (Get-HgPlainTemp; qnxsdp-env.bat sets TMPDIR to %TMP%, so

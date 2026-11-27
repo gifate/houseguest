@@ -8,7 +8,8 @@
 # makes). That folder must be plain itself, or the "plain" stand-ins are not: tests\work\temp-check in this
 # clone, else the same under the short name of tests\work, else houseguest-temp-check in TEMP or TMP (or under
 # their short name), else local\houseguest\temp-check in the VM folder (-Image, or the one in the settings).
-# Prints seven PASS or FAIL lines, or one FAIL line when there is no such folder; exit status 0 only if all
+# Also checks that houseguest test gives its scripts a plain TEMP, where Add-Type compiles (Use-HgPlainTemp).
+# Prints eight PASS or FAIL lines, or one FAIL line when there is no such folder; exit status 0 only if all
 # passed. run_break.ps1 runs this script too (with -Image from the user's settings), so its lines count there.
 # SPDX-License-Identifier: MIT
 param([string]$Image = "")
@@ -132,6 +133,39 @@ if ((Test-AllAre $r $want) -and $r.Note -and (Test-Path -LiteralPath $want -Path
     "PASS setup points TEMP, TMP and TMPDIR to a plain folder when TEMP has an accented letter, also from a settings folder with one"
 } else { "FAIL TEMP with an accented letter: wanted $want for all three, got $($r.Text)"; $fails++ }
 "INFO accented TEMP: the SDP saw $($r.Seen['TEMP'])"
+
+# 2c. houseguest test with that TEMP: Use-HgPlainTemp gives the test scripts a plain TEMP, where Add-Type works
+#     (they compile helpers with it; its compiler could not write to a folder with that letter on a Japanese PC)
+$child = @'
+$ProgressPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+. $env:HGC_COMMON
+$note = Use-HgPlainTemp $env:HGC_REPO ""
+if ($note) { "HGT note" }
+"HGT TEMP=$env:TEMP"
+try { Add-Type -TypeDefinition 'public static class HgTempProbe { public static int One() { return 1; } }' -ErrorAction Stop; "HGT compiled $([HgTempProbe]::One())" }
+catch { "error: $(($_.Exception.Message -replace '\s+', ' ').Trim())" }
+'@
+$psi = New-Object Diagnostics.ProcessStartInfo
+$psi.FileName = "powershell.exe"
+$psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -EncodedCommand " + [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($child))
+$psi.UseShellExecute = $false
+$psi.RedirectStandardOutput = $true
+$psi.RedirectStandardError = $true
+$psi.StandardOutputEncoding = [Text.Encoding]::UTF8
+foreach ($k in "TMPDIR", "HG_TMP") { $psi.EnvironmentVariables.Remove($k) }
+$psi.EnvironmentVariables["TEMP"] = $acTemp
+$psi.EnvironmentVariables["TMP"] = $acTemp
+$psi.EnvironmentVariables["HOUSEGUEST_HOME"] = Join-Path $base "home"
+$psi.EnvironmentVariables["HGC_COMMON"] = Join-Path $root "host\common.ps1"
+$psi.EnvironmentVariables["HGC_REPO"] = $repo
+$p = [Diagnostics.Process]::Start($psi)
+$o = $p.StandardOutput.ReadToEndAsync(); $null = $p.StandardError.ReadToEndAsync()
+$p.WaitForExit()
+$out = @(($o.Result -replace "`r", "") -split "`n" | Where-Object { $_ -ne "" })
+$want = Get-Want $acTemp
+if (($out -contains "HGT note") -and ($out -contains "HGT TEMP=$want") -and ($out -contains "HGT compiled 1")) { "PASS houseguest test gives its scripts a plain TEMP when TEMP has an accented letter, and Add-Type compiles there" }
+else { "FAIL houseguest test with an accented TEMP: wanted TEMP $want and Add-Type to compile, got $($out -join ' | ')"; $fails++ }
 
 # 3. In a window where qnxsdp-env.bat ran before TEMP and TMP were made plain, TMPDIR still holds the old TEMP
 $r = Invoke-Sdp "env" $plain $jpTemp $repo

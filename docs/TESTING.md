@@ -50,9 +50,10 @@ of each log names the commit, the VirtualBox version, the VM's memory, the QNX r
   the same environment variables as [SETUP.md](SETUP.md), that `houseguest doctor` in a window
   without `qnxsdp-env.bat` finds the SDP folder `setup` saved, that `setup` gives the SDP's tools a
   plain TEMP and TMP when the user's have a space, Japanese letters or an accented letter such as é
-  (`mkqnximage` cannot use them), and that the first ssh login prints no known-hosts warning while a
-  changed host key still stops ssh, also when the settings folder has a space or an accented letter in
-  its path (as under a user name like "First Last").
+  (`mkqnximage` cannot use a space or Japanese letters there), that `test` does the same for its
+  scripts (on a Japanese PC, `Add-Type` cannot compile in a TEMP with é), and that the first ssh login
+  prints no known-hosts warning while a changed host key still stops ssh, also when the settings
+  folder has a space or an accented letter in its path (as under a user name like "First Last").
 
 Each script also proved that it can fail. The checks added after a review were run against the code
 before the fix they guard, and the interrupt counters were checked with a build that never wakes on

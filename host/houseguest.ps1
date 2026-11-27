@@ -515,6 +515,9 @@ switch ($cmd) {
         # build.cmd and the doctor checks read QNX_SDP: in a window without qnxsdp-env.bat, pass the saved folder
         $sdp = Find-Sdp
         if ($sdp -and $sdp -ne "env") { $env:QNX_SDP = $sdp }
+        # the scripts compile helpers with Add-Type, which a TEMP with some letters breaks (Use-HgPlainTemp)
+        $note = Use-HgPlainTemp $repo "$($HgSettings.image)"
+        if ($note) { Write-Output $note }
         & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo "tools\dev-deploy.ps1") -NoStart
         if ($LASTEXITCODE -ne 0) { Stop-Houseguest "could not build or copy the test programs (exit $LASTEXITCODE)" }
         $rc = 0
