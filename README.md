@@ -25,8 +25,8 @@ the toolchain `qcc -Vgcc_ntox86_64`; Windows 11.
 
 ## Quick start
 
-Do all three steps in one Command Prompt where the SDP's `qnxsdp-env.bat` ran (`mkqnximage` and `qcc`
-need it).
+Do all three steps in one Command Prompt where the SDP's `qnxsdp-env.bat` ran (for example
+`%USERPROFILE%\qnx800\qnxsdp-env.bat`; `mkqnximage` and `qcc` need it).
 
 1. Get Houseguest and put its command on the PATH:
 
