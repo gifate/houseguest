@@ -15,7 +15,7 @@ if (-not $Work) { $Work = Join-Path $PSScriptRoot "work\share-up" }   # ($PSScri
 $root = Split-Path $PSScriptRoot -Parent
 . (Join-Path $root "host\common.ps1")      # the user's settings first: they name the VM and the key
 $userVm = $HgVm
-$userImage = "$($HgSettings.image)"        # (check_temp.ps1 may work in the VM folder when the clone's path is not plain)
+$userImage = "$($HgSettings.image)"        # (check_temp.ps1 and check_sdp.ps1 may work in the VM folder when the clone's path is not plain)
 if (-not $Vm) { $Vm = $userVm }
 Use-HgTestHome (Join-Path $PSScriptRoot "work\home") $Vm
 $t = $Work
@@ -176,14 +176,15 @@ try {
     # help: the settings file in use and the same environment variables as docs\SETUP.md (2 lines)
     $ErrorActionPreference = "Continue"
     foreach ($l in @(& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "check_help.ps1"))) { Add-Result "$l" }
-    # the SDP in a window without qnxsdp-env.bat: the folder setup saves, and doctor there (3 lines)
-    foreach ($l in @(& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "check_sdp.ps1"))) { Add-Result "$l" }
-    # TEMP and TMP with a space or a non-ASCII letter, which mkqnximage (and Add-Type in these scripts) cannot
-    # use: setup and test make them plain (8 lines)
+    # the SDP in a window without qnxsdp-env.bat: the folder setup saves, and doctor there (3 lines; setup runs
+    # with stand-ins, tests\standin.ps1)
     $imageArg = @(); if ($userImage) { $imageArg = @("-Image", $userImage) }   # (5.1 drops an empty argument)
+    foreach ($l in @(& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "check_sdp.ps1") @imageArg)) { Add-Result "$l" }
+    # TEMP and TMP with a space or a non-ASCII letter, which mkqnximage (and Add-Type in these scripts) cannot
+    # use: setup and test make them plain (8 lines; houseguest setup and test with stand-ins)
     foreach ($l in @(& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "check_temp.ps1") @imageArg)) { Add-Result "$l" }
-    # ssh says nothing on a first login and still stops on a changed host key, also with known_hosts in a
-    # folder with a space or an accented letter (5 lines)
+    # houseguest sh says nothing on a first login and still stops on a changed host key, also with its settings
+    # folder (known_hosts) in a folder with a space or an accented letter (5 lines)
     foreach ($l in @(& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "check_ssh_quiet.ps1") -Vm $HgVm)) { Add-Result "$l" }
     # setup answered N at its question changes nothing in a VM folder (a stand-in; 1 line)
     foreach ($l in @(& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "check_setup_no.ps1"))) { Add-Result "$l" }

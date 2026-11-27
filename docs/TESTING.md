@@ -51,21 +51,28 @@ of each log names the commit, the VirtualBox version, the VM's memory, the QNX r
   without `qnxsdp-env.bat` finds the SDP folder `setup` saved, that `setup` gives the SDP's tools a
   plain TEMP and TMP when the user's have a space, Japanese letters or an accented letter such as é
   (`mkqnximage` cannot use a space or Japanese letters there), that `test` does the same for its
-  scripts (on a Japanese PC, `Add-Type` cannot compile in a TEMP with é), and that the first ssh login
-  prints no known-hosts warning while a changed host key still stops ssh, also when the settings
-  folder has a space or an accented letter in its path (as under a user name like "First Last").
+  scripts (on a Japanese PC, `Add-Type` cannot compile in a TEMP with é), and that the first
+  `houseguest sh` prints no known-hosts warning while a changed host key still stops ssh, also when
+  the settings folder has a space or an accented letter in its path (as under a user name like
+  "First Last").
 
 Each script also proved that it can fail. The checks added after a review were run against the code
 before the fix they guard, and the interrupt counters were checked with a build that never wakes on
 interrupts. The small `tests\check_*.ps1` scripts repeat single checks so they can be broken on purpose
-quickly; `check_test_vm.ps1` checks that the scripts above use the user's VM and stop otherwise (it uses
-VM names that do not exist, so it starts nothing). `check_help.ps1`, `check_sdp.ps1`,
-`check_temp.ps1` and `check_setup_no.ps1` need no VM and no SDP (`check_setup_no.ps1` answers N in a
-console of its own, with a stand-in VM folder in `tests\work`). `check_ssh_quiet.ps1` and
-`check_status_run.ps1` need the VM up; `check_status_run.ps1` restarts `houseguestd` with `-R`, then
-without flags. `check_vm_off.ps1` needs the VM off (`houseguest down`; it checks that the VM is still
-off afterwards). `check_temp.ps1` needs a
-folder with a plain path for its stand-in folders: `tests\work` in the clone, else TEMP, else the VM
-folder (or their short names). When the clone's path has a space or Japanese letters, it says on an INFO
-line which one it used. If none of them is plain, it prints one FAIL line that says to clone Houseguest
-to a plain path such as `C:\qnx\houseguest`.
+quickly. Each of them runs the `houseguest` command itself, the way a person types it, so a check fails
+when the command stops doing its part. `check_test_vm.ps1` checks that the scripts above use the user's
+VM and stop otherwise (it uses VM names that do not exist, so it starts nothing). `check_help.ps1` and
+`check_setup_no.ps1` need no VM and no SDP (`check_setup_no.ps1` answers N in a console of its own,
+with a stand-in VM folder in `tests\work`). `check_sdp.ps1` and `check_temp.ps1` need VirtualBox, but
+no VM and no SDP. They run `houseguest setup --yes` and `houseguest test --yes` with stand-ins
+(`tests\standin.ps1`): this clone's `host\houseguest.ps1` and `host\common.ps1` next to a `build.cmd`
+that builds nothing, a stand-in SDP and `mkqnximage` that print the TEMP they got, and a VM name that
+VirtualBox does not have. `check_ssh_quiet.ps1` and `check_status_run.ps1` need the VM up;
+`check_status_run.ps1` restarts `houseguestd` with `-R`, then without flags. One step of
+`check_ssh_quiet.ps1` runs ssh itself: the form for a settings folder with a space and no short name,
+which `houseguest sh` uses only on a drive without short names. `check_vm_off.ps1` needs the VM off
+(`houseguest down`; it checks that the VM is still off afterwards). `check_temp.ps1` and
+`check_sdp.ps1` need a folder with a plain path for their stand-ins: `tests\work` in the clone, else
+TEMP, else the VM folder (or their short names). When the clone's path has a space or Japanese letters,
+`check_temp.ps1` says on an INFO line which one it used. If none of them is plain, they print one FAIL
+line that says to clone Houseguest to a plain path such as `C:\qnx\houseguest`.
