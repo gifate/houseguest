@@ -43,6 +43,8 @@ one argument; for pipes or `&&` use `houseguest run sh -c "make && ./app"`.
 - `/host` is not for deadline-critical paths; copy data to `/tmp` first if timing matters.
 - `houseguest sh "<command>"` uses ssh and needs the VM's network; `houseguest run` does not.
 - Outside every shared folder `houseguest run` runs in `/` and says so on stderr.
+- With the VM off, `houseguest run`, `sh` and `restart` exit with 3 and print one line on stderr:
+  `houseguest: the VM '<name>' is not running (houseguest up)`. Run `houseguest up` first.
 - `houseguest setup` and `houseguest test` ask before they change the VM. An agent cannot answer, so they
   stop unless you pass `--yes`. Pass it only when the user asked for that step: `setup` empties `/data`
   in the VM, and `test` resets the VM and unplugs its network cable for a while.

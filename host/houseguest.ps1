@@ -49,6 +49,9 @@ function Get-VmState {
     return "unknown"
 }
 function Test-Running { return (Get-VmState) -eq "running" }
+# run, sh, restart and test need the VM up. Say that first: with the VM off, VirtualBox has dropped the shares and
+# houseguestd has no address, and those messages would send people to share add (tests\check_vm_off.ps1)
+function Assert-Running { if (-not (Test-Running)) { Stop-Houseguest "the VM '$Vm' is not running (houseguest up)" 3 } }
 
 function Get-SshArgs([string]$ip, [switch]$Tty) {
     if (-not (Test-Path $HgKey)) { Stop-Houseguest "no ssh key at $HgKey (set HOUSEGUEST_KEY)" }
@@ -361,6 +364,7 @@ switch ($cmd) {
         exit 0
     }
     "run" {
+        Assert-Running
         $c = @($rest)
         if ($c.Count -gt 0 -and $c[0] -eq "--cancel") {
             # every job (also one whose window was closed before it could cancel it)
@@ -388,6 +392,7 @@ switch ($cmd) {
         exit $LASTEXITCODE
     }
     "sh" {
+        Assert-Running
         if ($rest.Count -gt 0) {
             $a = Get-SshArgs (Get-Ip)
             & ssh.exe @a ($rest -join ' ')
@@ -489,7 +494,7 @@ switch ($cmd) {
             Assert-CanAsk "houseguest test"
             if (-not (Confirm-Hg "Continue? (y/N)")) { Stop-Houseguest "stopped; nothing was run" 0 }
         }
-        if (-not (Test-Running)) { Stop-Houseguest "the VM '$Vm' is not running (houseguest up)" 3 }
+        Assert-Running
         # build.cmd and the doctor checks read QNX_SDP: in a window without qnxsdp-env.bat, pass the saved folder
         $sdp = Find-Sdp
         if ($sdp -and $sdp -ne "env") { $env:QNX_SDP = $sdp }
@@ -517,6 +522,7 @@ switch ($cmd) {
         exit $rc
     }
     "restart" {
+        Assert-Running
         $line = 'slay -f houseguestd > /dev/null 2>&1; sleep 1; p=$(which houseguestd 2>/dev/null); ${p:-/data/home/root/houseguestd}'
         $a = Get-SshArgs (Get-Ip)
         & ssh.exe @a $line

@@ -80,7 +80,25 @@ use. With the SDP folder there, `houseguest setup` and `houseguest test` also wo
 
 ## Turning off the run command
 
-`houseguest run` starts commands as root on QNX. To turn it off, start `houseguestd -R`: add `-R` to the
-`houseguestd` line in `local\snippets\post_start.custom` of your VM folder and run
-`mkqnximage --build=s` there. `houseguest setup` writes that line again without `-R`, so repeat this after
-each `setup`. With `-R`, `houseguest run` uses ssh.
+`houseguest run` starts commands as root on QNX. To turn it off, start `houseguestd -R`. Do it in the
+Command Prompt of the Quick start, where `qnxsdp-env.bat` ran:
+
+1. Turn the VM off with `houseguest down`. It writes the VM's disks out first; `mkqnximage` would turn a
+   running VM off without that.
+2. Open `local\snippets\post_start.custom` in your VM folder. Add a space and `-R` to the end of the
+   line with `/system/bin/houseguestd`, and save the file.
+3. Rebuild the image's system partition in the VM folder. Like `houseguest setup`, this empties `/data`
+   in the VM. If the path of your TEMP folder has a space or Japanese letters, first type the three
+   lines from [Before you start](#before-you-start) in this window. `houseguest setup` finds a plain
+   folder for its own `mkqnximage`, but this `mkqnximage` does not. (`mkdir` may say that the folder
+   already exists; that is fine.)
+
+   ```
+   cd /d C:\qnxvm
+   mkqnximage --build=s
+   ```
+
+4. Start the VM again with `houseguest up`.
+
+With `-R`, `houseguest run` uses ssh. `houseguest setup` writes the `houseguestd` line again without
+`-R`, so do these steps again after each `setup`.

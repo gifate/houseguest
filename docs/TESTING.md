@@ -43,7 +43,8 @@ of each log names the commit, the VirtualBox version, the VM's memory, the QNX r
   `down` and `up`, and the VM with its network cable unplugged. It checks first that the VM image runs
   the `houseguestd` that was just built. It also checks that `setup` and `test` stop and ask for
   `--yes` when nobody can answer their question, that `run` says so when it runs outside every
-  shared folder, that `down` turns the VM off and says so, that `houseguest help` shows the
+  shared folder, that `down` turns the VM off and says so, that `run`, `sh` and `restart` on the VM
+  that is off say only that it is not running and exit with 3, that `houseguest help` shows the
   settings file in use and the same environment variables as [SETUP.md](SETUP.md), that
   `houseguest doctor` in a window without `qnxsdp-env.bat` finds the SDP folder `setup` saved, that
   `setup` gives the SDP's tools a plain TEMP and TMP when the user's have a space or Japanese letters
@@ -56,7 +57,8 @@ before the fix they guard, and the interrupt counters were checked with a build 
 interrupts. The small `tests\check_*.ps1` scripts repeat single checks so they can be broken on purpose
 quickly; `check_test_vm.ps1` checks that the scripts above use the user's VM and stop otherwise (it uses
 VM names that do not exist, so it starts nothing). `check_help.ps1`, `check_sdp.ps1` and
-`check_temp.ps1` need no VM and no SDP; `check_ssh_quiet.ps1` needs the VM up. `check_temp.ps1` needs a
+`check_temp.ps1` need no VM and no SDP; `check_ssh_quiet.ps1` needs the VM up and `check_vm_off.ps1`
+needs it off (`houseguest down`; it checks that the VM is still off afterwards). `check_temp.ps1` needs a
 folder with a plain path for its stand-in folders: `tests\work` in the clone, else TEMP, else the VM
 folder (or their short names). When the clone's path has a space or Japanese letters, it says on an INFO
 line which one it used. If none of them is plain, it prints one FAIL line that says to clone Houseguest

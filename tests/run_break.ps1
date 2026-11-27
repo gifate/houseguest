@@ -19,7 +19,7 @@ $userImage = "$($HgSettings.image)"        # (check_temp.ps1 may work in the VM 
 if (-not $Vm) { $Vm = $userVm }
 Use-HgTestHome (Join-Path $PSScriptRoot "work\home") $Vm
 $t = $Work
-$Expected = 74
+$Expected = 75
 $log = New-Object System.Collections.Generic.List[string]
 . (Join-Path $PSScriptRoot "lib.ps1")      # (common.ps1 again, now with the test's settings and the same VM)
 $why = Get-HgTestVmProblem $userVm
@@ -407,6 +407,10 @@ try {
     $st = Get-HgVmState
     if ($r.Rc -eq 0 -and $st -eq 'poweroff' -and ($r.Out -contains "the VM '$HgVm' is off")) { Add-Result "PASS houseguest down turns the VM off and says so" }
     else { Add-Result "FAIL houseguest down: rc=$($r.Rc) state=$st $($r.Text)" }
+    # run, sh and restart while the VM is off: one line that says so and exit 3, nothing about shares or the address (1 line)
+    $ErrorActionPreference = "Continue"
+    foreach ($l in @(& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "check_vm_off.ps1") -Vm $HgVm)) { Add-Result "$l" }
+    $ErrorActionPreference = "Stop"
     & $vb modifyvm $HgVm --cableconnected1 on
     $cableOff = $false
     $r = Invoke-Houseguest up
