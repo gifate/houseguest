@@ -67,18 +67,21 @@ function Get-HgPlainPath([string]$p) {
 # mkqnximage cannot use a TEMP or TMP folder whose path has a space or a non-ASCII letter: its mkifs step stops
 # with "Failed to create ifs boot image" (seen with Japanese letters and with a space). The default TEMP is under
 # the user's folder, so a user name with such letters is enough. Returns $null when TEMP, TMP and TMPDIR are all
-# plain; else a plain folder to use for all three: the short name of TMP or TEMP, or out\tmp in the repository
-# (made here); "" when there is none.
-function Get-HgPlainTemp([string]$repo) {
+# plain; else a plain folder to use for all three, made here if needed: the short name of TMP or TEMP, else out\tmp
+# in the repository, else local\houseguest\tmp in the VM image folder (setup's own folder there, which mkqnximage
+# reads only for the files the snippets name); "" when there is none.
+function Get-HgPlainTemp([string]$repo, [string]$image = "") {
     if (@(@($env:TEMP, $env:TMP, $env:TMPDIR) | Where-Object { $_ -and (Test-HgOddPath $_) }).Count -eq 0) { return $null }
     foreach ($t in @($env:TMP, $env:TEMP)) {
         if ($t -and (Test-Path -LiteralPath $t -PathType Container)) { $s = Get-HgPlainPath $t; if ($s) { return $s } }
     }
-    $r = $null
-    if ($repo -and (Test-Path -LiteralPath $repo -PathType Container)) { $r = Get-HgPlainPath $repo }
-    if ($r) {
-        $d = Join-Path $r "out\tmp"
-        try { New-Item -ItemType Directory -Force $d -ErrorAction Stop | Out-Null; return $d } catch { }
+    foreach ($place in @(@($repo, "out\tmp"), @($image, "local\houseguest\tmp"))) {
+        $b = $null
+        if ($place[0] -and (Test-Path -LiteralPath $place[0] -PathType Container)) { $b = Get-HgPlainPath $place[0] }
+        if ($b) {
+            $d = Join-Path $b $place[1]
+            try { New-Item -ItemType Directory -Force $d -ErrorAction Stop | Out-Null; return $d } catch { }
+        }
     }
     return ""
 }
@@ -87,11 +90,11 @@ function Get-HgPlainTemp([string]$repo) {
 # with VirtualBox on PATH, in folder $dir. One .bat: %PATH% must expand after the SDP set it. TEMP, TMP and
 # TMPDIR point to a plain folder when theirs is not (Get-HgPlainTemp; qnxsdp-env.bat sets TMPDIR to %TMP%, so
 # they are set after it). Its output goes to the screen; returns the exit status. Throws when TEMP is not
-# plain and there is no plain folder for it.
-function Invoke-HgInSdp([string]$sdp, [string]$dir, [string]$cmdline, [string]$repo) {
-    $tmp = Get-HgPlainTemp $repo
+# plain and there is no plain folder for it ($repo and $image: the folders Get-HgPlainTemp may use).
+function Invoke-HgInSdp([string]$sdp, [string]$dir, [string]$cmdline, [string]$repo, [string]$image = "") {
+    $tmp = Get-HgPlainTemp $repo $image
     if ($tmp -eq "") {
-        throw "TEMP or TMP ('$(if (Test-HgOddPath $env:TMP) { $env:TMP } else { $env:TEMP })') has a space or a non-ASCII letter, which mkqnximage cannot use, and no plain folder was found for it: in this window, mkdir C:\qnxtmp, then set TEMP=C:\qnxtmp and set TMP=C:\qnxtmp, and run it again"
+        throw "TEMP or TMP ('$(if (Test-HgOddPath $env:TMP) { $env:TMP } else { $env:TEMP })') has a space or a non-ASCII letter, which mkqnximage cannot use, and neither it, the Houseguest folder nor the VM folder has a plain path or short name: in this window, mkdir C:\qnxtmp, then set TEMP=C:\qnxtmp and set TMP=C:\qnxtmp, and run it again"
     }
     if ($tmp -and -not $script:HgTempNoted) {
         $script:HgTempNoted = $true

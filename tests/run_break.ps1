@@ -18,7 +18,7 @@ $userVm = $HgVm
 if (-not $Vm) { $Vm = $userVm }
 Use-HgTestHome (Join-Path $PSScriptRoot "work\home") $Vm
 $t = $Work
-$Expected = 71
+$Expected = 72
 $log = New-Object System.Collections.Generic.List[string]
 . (Join-Path $PSScriptRoot "lib.ps1")      # (common.ps1 again, now with the test's settings and the same VM)
 $why = Get-HgTestVmProblem $userVm
@@ -177,7 +177,7 @@ try {
     foreach ($l in @(& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "check_help.ps1"))) { Add-Result "$l" }
     # the SDP in a window without qnxsdp-env.bat: the folder setup saves, and doctor there (3 lines)
     foreach ($l in @(& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "check_sdp.ps1"))) { Add-Result "$l" }
-    # TEMP and TMP with a space or a non-ASCII letter, which mkqnximage cannot use: setup makes them plain (5 lines)
+    # TEMP and TMP with a space or a non-ASCII letter, which mkqnximage cannot use: setup makes them plain (6 lines)
     foreach ($l in @(& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "check_temp.ps1"))) { Add-Result "$l" }
     # ssh says nothing on a first login and still stops on a changed host key (2 lines)
     foreach ($l in @(& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "check_ssh_quiet.ps1") -Vm $HgVm)) { Add-Result "$l" }

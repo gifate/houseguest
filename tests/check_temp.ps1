@@ -2,9 +2,11 @@
 # folder whose path has a space or a non-ASCII letter ("Failed to create ifs boot image"), and the default TEMP
 # is under the user's folder. houseguest setup runs the SDP's commands through Invoke-HgInSdp (host\common.ps1),
 # which then points TEMP, TMP and TMPDIR to a plain folder: the short name of TEMP if that is plain, else out\tmp
-# in the repository. A stand-in SDP folder (a qnxsdp-env.bat that sets TMPDIR to %TMP%, as the real one does)
-# and the folders below are made under tests\work\temp-check. Prints five PASS or FAIL lines; exit status 0
-# only if all passed. run_break.ps1 runs this script too, so its lines count there.
+# in the repository, else local\houseguest\tmp in the VM image folder. A stand-in SDP folder (a qnxsdp-env.bat
+# that sets TMPDIR to %TMP%, as the real one does) and the folders below are made under tests\work\temp-check
+# (a TEMP or repository folder that does not exist rules that place out, whatever short names this PC makes).
+# Prints six PASS or FAIL lines; exit status 0 only if all passed. run_break.ps1 runs this script too, so its
+# lines count there.
 # SPDX-License-Identifier: MIT
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
@@ -31,11 +33,11 @@ function Get-Want([string]$t) {
 
 # Invoke-HgInSdp in a new powershell.exe with these TEMP, TMP and TMPDIR; the command in the SDP environment
 # prints the three as the SDP's tools see them
-function Invoke-Sdp([string]$sdpArg, [string]$temp, [string]$tmpdir, [string]$repoArg) {
+function Invoke-Sdp([string]$sdpArg, [string]$temp, [string]$tmpdir, [string]$repoArg, [string]$imageArg = "") {
     $child = @'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 . $env:HGC_COMMON
-try { $rc = Invoke-HgInSdp $env:HGC_SDP $env:HGC_DIR 'echo HGT TEMP=%TEMP%& echo HGT TMP=%TMP%& echo HGT TMPDIR=%TMPDIR%' $env:HGC_REPO; "rc=$rc" }
+try { $rc = Invoke-HgInSdp $env:HGC_SDP $env:HGC_DIR 'echo HGT TEMP=%TEMP%& echo HGT TMP=%TMP%& echo HGT TMPDIR=%TMPDIR%' $env:HGC_REPO "$env:HGC_IMAGE"; "rc=$rc" }
 catch { "error: $($_.Exception.Message)" }
 '@
     $psi = New-Object Diagnostics.ProcessStartInfo
@@ -55,6 +57,7 @@ catch { "error: $($_.Exception.Message)" }
     $psi.EnvironmentVariables["HGC_SDP"] = $sdpArg
     $psi.EnvironmentVariables["HGC_DIR"] = $base
     $psi.EnvironmentVariables["HGC_REPO"] = $repoArg
+    if ($imageArg) { $psi.EnvironmentVariables["HGC_IMAGE"] = $imageArg } else { $psi.EnvironmentVariables.Remove("HGC_IMAGE") }
     $p = [Diagnostics.Process]::Start($psi)
     $o = $p.StandardOutput.ReadToEndAsync(); $e = $p.StandardError.ReadToEndAsync()
     $p.WaitForExit()
@@ -93,8 +96,17 @@ $r = Invoke-Sdp $sdp $plain $null $repo4
 if ((Test-AllAre $r $plain) -and -not $r.Note -and -not (Test-Path -LiteralPath (Join-Path $repo4 "out"))) { "PASS a plain TEMP is left as it is, with no note" }
 else { "FAIL plain TEMP: wanted $plain for all three and no note, got $($r.Text)"; $fails++ }
 
-# 5. No plain folder at all (TEMP is missing and so is the repository): stop before running anything, say how
-$r = Invoke-Sdp $sdp (Join-Path $jpTemp "missing") $null (Join-Path $jpTemp "missing-repo")
+# 5. Neither TEMP nor the repository can be used (as when both are under a Japanese user name), but the VM
+#    image folder has a plain path: local\houseguest\tmp there
+$image = Join-Path $base "image"
+New-Item -ItemType Directory -Force $image | Out-Null
+$want = Join-Path $image "local\houseguest\tmp"
+$r = Invoke-Sdp $sdp (Join-Path $jpTemp "missing") $null (Join-Path $jpTemp "missing-repo") $image
+if ((Test-AllAre $r $want) -and $r.Note -and (Test-Path -LiteralPath $want -PathType Container)) { "PASS when neither TEMP nor the Houseguest folder has a plain path, setup uses local\houseguest\tmp in the VM folder" }
+else { "FAIL VM folder as the last place: wanted $want for all three, got $($r.Text)"; $fails++ }
+
+# 6. No plain folder at all (TEMP, the repository and the VM folder are missing): stop before running anything, say how
+$r = Invoke-Sdp $sdp (Join-Path $jpTemp "missing") $null (Join-Path $jpTemp "missing-repo") (Join-Path $jpTemp "missing-image")
 if (-not $r.Ran -and $r.Seen.Count -eq 0 -and $r.Text -match 'error: TEMP or TMP \(' -and $r.Text -match 'set TEMP=C:\\qnxtmp and set TMP=C:\\qnxtmp') { "PASS with no plain folder for TEMP, setup stops before mkqnximage and says how to set TEMP and TMP" }
 else { "FAIL no plain folder: $($r.Text)"; $fails++ }
 

@@ -226,11 +226,12 @@ function Find-Sdp {
     return Get-HgSdpDir
 }
 
-# run a command in the SDP environment with VirtualBox on PATH, TEMP and TMP plain (Invoke-HgInSdp in common.ps1)
-function Invoke-InSdp([string]$dir, [string]$cmdline) {
+# run a command in the SDP environment with VirtualBox on PATH, TEMP and TMP plain (Invoke-HgInSdp in common.ps1;
+# $image: the VM image folder, one more place for a plain TEMP)
+function Invoke-InSdp([string]$dir, [string]$cmdline, [string]$image) {
     $sdp = Find-Sdp
     if (-not $sdp) { Stop-Houseguest "QNX SDP 8.0 not found: run qnxsdp-env.bat first or set QNX_SDP to the SDP folder" }
-    try { return (Invoke-HgInSdp $sdp $dir $cmdline $repo) } catch { Stop-Houseguest $_.Exception.Message }
+    try { return (Invoke-HgInSdp $sdp $dir $cmdline $repo $image) } catch { Stop-Houseguest $_.Exception.Message }
 }
 
 function Install-Image([string]$dir) {
@@ -273,7 +274,7 @@ switch ($cmd) {
         foreach ($l in [IO.File]::ReadAllLines($optFile)) { if ($l -match "^OPT_HOSTNAME='(.+)'$") { if (-not $env:HOUSEGUEST_VM) { $Vm = $Matches[1]; $HgVm = $Vm } } }
         $plainDir = Get-HgPlainPath $dir    # mkqnximage is not tested with spaces in its folder (Japanese letters worked)
         Write-Output "building houseguestd"
-        $rc = Invoke-InSdp $repo "call `"%HG_DIR%\build.cmd`""
+        $rc = Invoke-InSdp $repo "call `"%HG_DIR%\build.cmd`"" $dir
         if ($rc -ne 0) { Stop-Houseguest "build failed (exit $rc)" }
         Install-Image $dir
         if (-not $yes) {
@@ -285,7 +286,7 @@ switch ($cmd) {
             Write-Output "stopping the VM '$Vm' to rebuild its image (houseguest up starts it again)"
             & $vb controlvm $Vm poweroff 2>$null | Out-Null; Start-Sleep -Seconds 2
         }
-        $rc = Invoke-InSdp $(if ($plainDir) { $plainDir } else { $dir }) "call mkqnximage --build=s"
+        $rc = Invoke-InSdp $(if ($plainDir) { $plainDir } else { $dir }) "call mkqnximage --build=s" $dir
         if ($rc -ne 0) { Stop-Houseguest "mkqnximage failed (exit $rc), see its output above$(if (-not $plainDir) { "; if it cannot use the folder '$dir' (it has a space or a non-ASCII letter and no plain short name), try a plain path like C:\qnxvm" })" }
         $HgSettings.image = $dir
         $HgSettings.vm = $Vm
