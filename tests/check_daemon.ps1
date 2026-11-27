@@ -8,8 +8,12 @@
 param([int]$Restarts = 20, [string]$Only = "")      # -Only stop|status|restarts: one check
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
-$env:HOUSEGUEST_HOME = Join-Path $PSScriptRoot "work\home-check"
+. (Join-Path $root "host\common.ps1")      # the user's settings first: they name the VM and the key
+$userVm = $HgVm
+Use-HgTestHome (Join-Path $PSScriptRoot "work\home-check")
 . (Join-Path $root "host\common.ps1")
+$why = Get-HgTestVmProblem $userVm
+if ($why) { Write-Output "FAIL $why"; exit 1 }
 $hg = Join-Path $root "host\houseguest.cmd"
 $script:fails = 0
 function Write-Check([bool]$ok, [string]$what, [string]$why) {

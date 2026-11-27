@@ -4,24 +4,32 @@
 # Uses its own settings in tests\work\home, shares tests\work\share-up as "hgup" and a folder with a
 # Japanese name as "jpshare", moves the QNX clock, stops and kills houseguestd, resets the VM $Resets times
 # and unplugs its network cable for a while (plugged back in at the end, also after a failure).
+# The VM is the user's (HOUSEGUEST_VM or the settings; houseguest test passes it as -Vm). If -Vm names
+# another VM, or the VM is not running, the script stops before it touches anything: it never starts a VM.
 # Every result is a PASS or FAIL line (same rules as run_rw.ps1); exit status 0 only if all passed.
 # Times and counts go on INFO lines, which the published log leaves out.
 param([string]$Work = "", [string]$GuestBin = "/data/home/root",
-      [int]$Resets = 10)
+      [int]$Resets = 10, [string]$Vm = "")
 $ErrorActionPreference = "Stop"
 if (-not $Work) { $Work = Join-Path $PSScriptRoot "work\share-up" }   # ($PSScriptRoot can be empty in a 5.1 param default)
-$env:HOUSEGUEST_HOME = Join-Path $PSScriptRoot "work\home"
 $root = Split-Path $PSScriptRoot -Parent
+. (Join-Path $root "host\common.ps1")      # the user's settings first: they name the VM and the key
+$userVm = $HgVm
+if (-not $Vm) { $Vm = $userVm }
+Use-HgTestHome (Join-Path $PSScriptRoot "work\home") $Vm
 $t = $Work
-$Expected = 55
+$Expected = 58
 $log = New-Object System.Collections.Generic.List[string]
-. (Join-Path $PSScriptRoot "lib.ps1")
+. (Join-Path $PSScriptRoot "lib.ps1")      # (common.ps1 again, now with the test's settings and the same VM)
+$why = Get-HgTestVmProblem $userVm
+if ($why) { Write-Output "FAIL $why"; exit 1 }
 $gw = Join-Path $root "host\houseguest.cmd"
 $cableOff = $false
 
 function ConvertTo-CmdArgs([string[]]$a) { (($a | ForEach-Object { if ($_ -match '[\s"&|<>^;]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join ' ') }
 # start houseguest.cmd in folder $dir with stdout and stderr captured (UTF-8); Wait-HgAsync collects it
-function Start-HgAsync([string]$dir, [string[]]$a, [hashtable]$envs = @{}) {
+# -NoInput: its input is closed at once, as when an agent or a script runs it (nobody can answer a question)
+function Start-HgAsync([string]$dir, [string[]]$a, [hashtable]$envs = @{}, [switch]$NoInput) {
     $psi = New-Object Diagnostics.ProcessStartInfo
     $psi.FileName = "cmd.exe"
     $psi.Arguments = "/c `"`"$gw`" " + (ConvertTo-CmdArgs $a) + "`""
@@ -29,10 +37,12 @@ function Start-HgAsync([string]$dir, [string[]]$a, [hashtable]$envs = @{}) {
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
+    $psi.RedirectStandardInput = [bool]$NoInput
     $psi.StandardOutputEncoding = [Text.Encoding]::UTF8
     $psi.StandardErrorEncoding = [Text.Encoding]::UTF8
     foreach ($k in $envs.Keys) { $psi.EnvironmentVariables[$k] = $envs[$k] }
     $p = [Diagnostics.Process]::Start($psi)
+    if ($NoInput) { $p.StandardInput.Close() }
     [pscustomobject]@{ P = $p; O = $p.StandardOutput.ReadToEndAsync(); E = $p.StandardError.ReadToEndAsync() }
 }
 function Wait-HgAsync($h, [int]$ms = -1) {
@@ -144,6 +154,18 @@ try {
     if ($r.Rc -eq 0 -and @($r.Out)[0] -eq $jp) { Add-Result "PASS houseguest run shows Japanese output unchanged" } else { Add-Result "FAIL Japanese output: '$(@($r.Out)[0])'" }
     $r = Invoke-HgIn $Work @("run", "--ssh", "uname", "-s")
     if ($r.Rc -eq 0 -and @($r.Out)[-1] -eq 'QNX') { Add-Result "PASS houseguest run --ssh still works over the network" } else { Add-Result "FAIL run --ssh: rc=$($r.Rc) $($r.Text)" }
+    # outside every shared folder the command runs in /, and houseguest run says so
+    $r = Invoke-HgIn $root @("run", "pwd")
+    if ($r.Rc -eq 0 -and @($r.Out)[-1] -eq '/' -and $r.Err -match 'not in a shared folder') { Add-Result "PASS houseguest run outside every shared folder says so and runs in /" }
+    else { Add-Result "FAIL run outside the shares: rc=$($r.Rc) out=$($r.Out -join ',') err=$($r.Err -join ',')" }
+    # nobody can answer the question (input closed, as from an agent or a script): stop and ask for --yes, change nothing.
+    # (The VM name below does not exist, so a test that went on anyway would stop at once without touching a VM.)
+    $r = Wait-HgAsync (Start-HgAsync $Work @("test") @{ HOUSEGUEST_VM = "houseguest-check-no-vm" } -NoInput) 30000
+    if ($r.Rc -eq 1 -and $r.Err -match '--yes' -and -not ($r.Text -match 'deployed|SUMMARY|not running')) { Add-Result "PASS houseguest test with nobody to answer its question stops and asks for --yes" }
+    else { Add-Result "FAIL test without a console: rc=$($r.Rc) $($r.Text)" }
+    $r = Wait-HgAsync (Start-HgAsync $Work @("setup", $Work) @{} -NoInput) 30000
+    if ($r.Rc -eq 1 -and $r.Err -match '--yes' -and -not ($r.Text -match 'building|local\\options')) { Add-Result "PASS houseguest setup with nobody to answer its question stops before it builds or rebuilds anything" }
+    else { Add-Result "FAIL setup without a console: rc=$($r.Rc) $($r.Text)" }
     $r = Invoke-HgTimed $Work @("run", "--", "sh", "-c", "echo first; sleep 3; echo second")
     $first = @($r.Lines | Where-Object { $_.Line -eq 'first' })
     if ($r.Rc -eq 0 -and $first.Count -eq 1 -and $first[0].T -lt ($r.Total - 2) -and @($r.Lines | Where-Object { $_.Line -eq 'second' }).Count -eq 1) {

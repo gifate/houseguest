@@ -31,6 +31,15 @@ $repo = Split-Path $PSScriptRoot -Parent
 
 function Stop-Houseguest([string]$msg, [int]$code = 1) { [Console]::Error.WriteLine("houseguest: $msg"); exit $code }
 function Get-Prop([string]$name) { return Get-HgProp $name }
+# setup and test ask before they change the VM. With no console to answer (an agent, a script, a pipe) Read-Host
+# returns nothing at all, which must not count as a yes: stop and ask for --yes before doing anything.
+function Assert-CanAsk([string]$what) {
+    if ([Console]::IsInputRedirected) { Stop-Houseguest "$what asks before it goes on, and nobody can answer here (the input is not a console): add --yes to go on" }
+}
+function Confirm-Hg([string]$question) {
+    $ans = Read-Host $question
+    return ("$ans" -match '^[yY]')
+}
 
 function Test-VBox { return (Test-Path $vb) }
 function Get-VmState {
@@ -279,6 +288,7 @@ switch ($cmd) {
         $dirs = @($rest | Where-Object { $_ -ne "--yes" })
         if ($dirs.Count -lt 1) { Stop-Houseguest "usage: houseguest setup <mkqnximage dir> [--yes]" }
         $dir = [IO.Path]::GetFullPath($dirs[0])
+        if (-not $yes) { Assert-CanAsk "houseguest setup" }
         $optFile = Join-Path $dir "local\options"
         if (-not (Test-Path -LiteralPath $optFile)) { Stop-Houseguest "$dir has no local\options (make the VM with mkqnximage --type=vbox first)" }
         # mkqnximage names the VirtualBox VM after the image's host name
@@ -290,14 +300,15 @@ switch ($cmd) {
         Install-Image $dir
         if (-not $yes) {
             Write-Output "Rebuilding the image's system partition also recreates its data partition: files under /data in the VM are deleted. The VM '$Vm' is stopped first if it runs."
-            $ans = Read-Host "Continue? (y/N)"
-            if ($ans -notmatch '^[yY]') { Stop-Houseguest "stopped; nothing rebuilt (houseguestd is in $dir\local)" 0 }
+            if (-not (Confirm-Hg "Continue? (y/N)")) { Stop-Houseguest "stopped; nothing rebuilt (houseguestd is in $dir\local)" 0 }
         }
         if (Test-Running) { & $vb controlvm $Vm poweroff | Out-Null; Start-Sleep -Seconds 2 }
         $rc = Invoke-InSdp $(if ($plainDir) { $plainDir } else { $dir }) "call mkqnximage --build=s"
         if ($rc -ne 0) { Stop-Houseguest "mkqnximage failed (exit $rc)$(if (-not $plainDir) { "; its folder '$dir' has a space or a non-ASCII letter, which mkqnximage was not tested with: try a plain path like C:\qnxvm" })" }
         $HgSettings.image = $dir
         $HgSettings.vm = $Vm
+        # "set HOUSEGUEST_KEY=..." lasts only for that window: keep the key so a new window finds it too
+        if ($env:HOUSEGUEST_KEY -and (Test-Path -LiteralPath $env:HOUSEGUEST_KEY -PathType Leaf)) { $HgSettings.key = [IO.Path]::GetFullPath($env:HOUSEGUEST_KEY) }
         Save-HgSettings $HgSettings
         if (-not (Get-VmState)) { Write-Output "note: VirtualBox has no VM named '$Vm' yet; start the image once with mkqnximage --run, or set HOUSEGUEST_VM" }
         Write-Output "done: houseguestd starts with the VM '$Vm'. Next: houseguest share add <name> <folder>, then houseguest up"
@@ -377,7 +388,8 @@ switch ($cmd) {
         if ($c.Count -gt 0 -and $c[0] -eq "--") { $c = @($c | Select-Object -Skip 1) }
         if ($c.Count -lt 1) { Stop-Houseguest "usage: houseguest run [--ssh] [--] <command...>" }
         $where = Get-QnxPath (Get-Location).ProviderPath
-        $words = (($c | ForEach-Object { $x = "$_"; if ($x -match '^[A-Za-z0-9_./=:,+-]+$') { $x } else { ConvertTo-ShQuote $x } }) -join ' ')
+        if (-not $where) { [Console]::Error.WriteLine("houseguest: $((Get-Location).ProviderPath) is not in a shared folder, so the command runs in / on QNX (houseguest share add)") }
+        $words =(($c | ForEach-Object { $x = "$_"; if ($x -match '^[A-Za-z0-9_./=:,+-]+$') { $x } else { ConvertTo-ShQuote $x } }) -join ' ')
         if (-not $viaSsh -and (Get-Prop "/Houseguest/RunReady") -eq "1") {
             # no network needed: the job goes through a share and a guest property
             exit (Invoke-RunNoNet $(if ($where) { $where } else { "/" }) "exec $words")
@@ -478,17 +490,32 @@ switch ($cmd) {
         Write-Output "then runs tests\run_rw.ps1 and tests\run_break.ps1. They share folders under tests\work, stop and"
         Write-Output "restart houseguestd many times, move the QNX clock, reset the VM 10 times and unplug its network"
         Write-Output "cable for a while (it is plugged back in at the end, also after a failure). Logs: tests\results."
+        Write-Output "Your shares are put back on the VM at the end."
         if (-not $yes) {
-            $ans = Read-Host "Continue? (y/N)"
-            if ($ans -notmatch '^[yY]') { Stop-Houseguest "stopped; nothing was run" 0 }
+            Assert-CanAsk "houseguest test"
+            if (-not (Confirm-Hg "Continue? (y/N)")) { Stop-Houseguest "stopped; nothing was run" 0 }
         }
         if (-not (Test-Running)) { Stop-Houseguest "the VM '$Vm' is not running (houseguest up)" 3 }
         & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo "tools\dev-deploy.ps1") -NoStart
         if ($LASTEXITCODE -ne 0) { Stop-Houseguest "could not build or copy the test programs (exit $LASTEXITCODE)" }
         $rc = 0
-        foreach ($t in "run_rw.ps1", "run_break.ps1") {
-            & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo "tests\$t")
-            if ($LASTEXITCODE -ne 0) { $rc = 1 }
+        try {
+            # -Vm: the scripts use their own settings folder, which names no VM; they stop if it is not this one
+            foreach ($t in "run_rw.ps1", "run_break.ps1") {
+                & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo "tests\$t") -Vm $Vm
+                if ($LASTEXITCODE -ne 0) { $rc = 1 }
+            }
+        } finally {
+            # the tests leave their own shares (and their own hg-run folder) on the VM: put the user's back
+            if (Test-Running) {
+                $mine = @(@($HgSettings.shares) | ForEach-Object { $_.name })
+                foreach ($n in "hgtest", "hgro", "hgup", "jpshare") {
+                    if ($mine -notcontains $n -and @(Get-Shares | Where-Object { $_.Name -eq $n }).Count -gt 0) { & $vb sharedfolder remove $Vm --name $n --transient 2>$null | Out-Null }
+                }
+                foreach ($s in @($HgSettings.shares)) { Add-LiveShare $s.name $s.path ([bool]$s.readonly) }
+                Add-RunShare
+                Write-Output "your shares are back: $(if ($mine.Count -gt 0) { ($mine | ForEach-Object { "/host/$_" }) -join ', ' } else { 'none in the settings' })"
+            }
         }
         exit $rc
     }

@@ -5,15 +5,17 @@ summary: Find the VirtualBox guest device with libpci, send it requests through 
 categories: Storage & Hardware
 tags: intermediate
 platforms: VirtualBox, Windows
+published: 2026-12-12
 status: draft
 authors: gifate
+feedback_link: https://github.com/qnx/codelabs/issues
 ---
 
 # Write a user-space PCI driver with an interrupt service thread
 
 ## Overview
 
-Duration: 0:03
+Duration: 3:00
 
 On QNX a driver is an ordinary process. In this codelab you write one for a real PCI device without any
 hardware: the VMMDev, which every VirtualBox VM has (vendor 0x80EE, device 0xCAFE). You will:
@@ -32,7 +34,7 @@ The finished program is `examples/vmmdev-hello/vmmdev-hello.c` in the
 
 ## What you need
 
-Duration: 0:05
+Duration: 5:00
 
 - Windows 11 with VirtualBox 7.2 and the QNX SDP 8.0.
 - An x86_64 QNX 8.0 VM made by `mkqnximage --type=vbox`, with ssh access as root. The
@@ -52,7 +54,7 @@ ssh root@<VM address> /tmp/vmmdev-hello
 
 ## Get I/O privilege first
 
-Duration: 0:04
+Duration: 4:00
 
 A thread needs I/O privilege before it may use `in` and `out`. In QNX 8.0 ask for the lowest level that
 is enough, `_NTO_IO_LEVEL_1`:
@@ -67,7 +69,7 @@ with "Memory fault". Run the program as root, or `ThreadCtl()` fails.
 
 ## Find the device
 
-Duration: 0:05
+Duration: 5:00
 
 Look at the PCI bus first. In the VM, `pci-tool -v` lists a device "VirtualBox Guest Service" with
 vendor 80EE and device CAFE. In code, `pci_device_find()` returns its bus, device and function:
@@ -80,7 +82,7 @@ if (bdf == PCI_BDF_NONE)
 
 ## Become the owner and read the resources
 
-Duration: 0:05
+Duration: 5:00
 
 `pci_device_attach()` with `pci_attachFlags_e_OWNER` makes your process the device's owner. Only the
 owner may read the base address registers with `pci_device_read_ba()`; a shared attach gets
@@ -97,7 +99,7 @@ Pick the entry whose `type` is `pci_asType_e_IO`.
 
 ## Map the I/O port
 
-Duration: 0:02
+Duration: 2:00
 
 With the privilege in place, map the four bytes of the port:
 
@@ -107,7 +109,7 @@ port = mmap_device_io(4, io);
 
 ## Memory the device can reach
 
-Duration: 0:06
+Duration: 6:00
 
 The device reads your requests from physical memory, and the I/O port takes a 32-bit address. So the
 memory must be contiguous and below 4 GB, even in a VM with more memory. Typed memory gives exactly
@@ -127,7 +129,7 @@ system RAM anywhere below 4 GB.
 
 ## Send requests
 
-Duration: 0:08
+Duration: 8:00
 
 A VMMDev request is a structure: a 24-byte header (size, version, type, return code and two reserved
 words) followed by the request's own fields. Write it into the page, then write the page's physical
@@ -149,7 +151,7 @@ The program prints the host clock. A return code below 0 is an error from the ho
 
 ## Wake an interrupt service thread from Windows
 
-Duration: 0:10
+Duration: 10:00
 
 Now make the calling thread the device's interrupt service thread:
 
@@ -194,14 +196,14 @@ interrupt: host events 0x4 (display change request)
 
 ## Clean up
 
-Duration: 0:02
+Duration: 2:00
 
 Leave the device as you found it: clear the filter mask, `InterruptDetach()`, unmap the page and the
 port, `pci_device_detach()`. If you stopped `houseguestd`, start it again.
 
 ## Next steps
 
-Duration: 0:02
+Duration: 2:00
 
 - Use `InterruptAttachEvent()` instead, and get the interrupt as a pulse on a channel that also serves
   other messages.

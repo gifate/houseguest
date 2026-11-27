@@ -33,6 +33,33 @@ $HgUser = if ($env:HOUSEGUEST_USER) { $env:HOUSEGUEST_USER } else { "root" }
 $HgVBox = Join-Path $(if ($env:VBOX_MSI_INSTALL_PATH) { $env:VBOX_MSI_INSTALL_PATH } else { "C:\Program Files\Oracle\VirtualBox" }) "VBoxManage.exe"
 $HgState = $HgHome
 
+function Get-HgVmState([string]$vm = $HgVm) {
+    $ErrorActionPreference = "Continue"     # (callers with "Stop" would turn the "no such VM" message into an error)
+    $info = @(& $HgVBox showvminfo $vm --machinereadable 2>$null)
+    if ($LASTEXITCODE -ne 0) { return $null }
+    foreach ($l in $info) { if ($l -match '^VMState="(.*)"$') { return $Matches[1] } }
+    return "unknown"
+}
+
+# The test scripts keep their own settings (shares, run folder) in a folder of their own, which names no VM and
+# no key. Without these two, the default VM name "qnxvm" would be used there: possibly another VM on this PC.
+# Call it after dot-sourcing this file with the user's settings; dot-source this file again afterwards.
+function Use-HgTestHome([string]$dir, [string]$vm = $HgVm) {
+    $env:HOUSEGUEST_VM = $vm
+    $env:HOUSEGUEST_KEY = $HgKey
+    $env:HOUSEGUEST_HOME = $dir
+}
+
+# Why the tests must not go on with the VM they are about to use, or $null. The tests reset that VM, unplug its
+# cable and restart houseguestd, so it has to be the user's VM, and they never start a VM that is off.
+function Get-HgTestVmProblem([string]$userVm) {
+    if ($HgVm -ne $userVm) { return "the tests would use the VM '$HgVm', but the settings name '$userVm'; nothing was run" }
+    $state = Get-HgVmState
+    if (-not $state) { return "VirtualBox has no VM named '$HgVm'; nothing was run" }
+    if ($state -ne "running") { return "the VM '$HgVm' is $state; start it with houseguest up first (the tests never start a VM); nothing was run" }
+    return $null
+}
+
 function Get-HgProp([string]$name) {
     $v = @(& $HgVBox guestproperty get $HgVm $name) | Where-Object { $_ -like 'Value: *' } | Select-Object -First 1
     if ($v) { return $v.Substring(7) }

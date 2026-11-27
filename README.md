@@ -15,7 +15,8 @@ Hello from QNX 8.0.0 on x86pc
 ## For judges
 
 1. Watch the video (under three minutes, linked on the Devpost page).
-2. Read the test logs in `tests/results/` (every check prints one PASS or FAIL line).
+2. Read what the tests check in [docs/TESTING.md](docs/TESTING.md). `houseguest test` runs them on your
+   VM and writes one PASS or FAIL line per check to `tests\results\` on your PC.
 3. Run it on Windows 11 with VirtualBox 7.2 and the QNX SDP 8.0, following the Quick start below.
 
 Built and tested with: QNX SDP 8.0.6; an x86_64 VM made by `mkqnximage --type=vbox` on VirtualBox
@@ -24,9 +25,10 @@ the toolchain `qcc -Vgcc_ntox86_64`; Windows 11.
 
 ## Quick start
 
-You need a QNX 8.0 x86_64 VM made with `mkqnximage --type=vbox --ssh-ident=<your .pub>`
-([docs/SETUP.md](docs/SETUP.md) shows how) and `HOUSEGUEST_KEY` set to the matching private key. Use a
-Command Prompt where the SDP's `qnxsdp-env.bat` ran, because the `qcc` line needs it.
+You need a QNX 8.0 x86_64 VM made with `mkqnximage --type=vbox --hostname=<new VM name> --ssh-ident=<your .pub>`
+([docs/SETUP.md](docs/SETUP.md) shows how) and `HOUSEGUEST_KEY` set to the matching private key
+(`setup` keeps it, so a new window finds it). Use a Command Prompt where the SDP's `qnxsdp-env.bat` ran,
+because the `qcc` line needs it.
 
 ```
 git clone https://github.com/gifate/houseguest C:\qnx\houseguest
@@ -40,7 +42,8 @@ houseguest run ./hello
 ```
 
 `setup` builds `houseguestd` with `qcc`, adds it to the VM image with mkqnximage snippets and rebuilds the
-image's system partition. This empties `/data` in the VM, so it asks first. `houseguest doctor` checks
+image's system partition. This empties `/data` in the VM, so it asks first (from a script or an agent,
+where nobody can answer, it stops unless you add `--yes`). `houseguest doctor` checks
 VirtualBox, the VM and its network, the SDP and the ssh key, and says how to fix each problem.
 `houseguest run` passes each word as one argument; for pipes or `&&`, use `houseguest run sh -c "a && b"`.
 
@@ -99,12 +102,14 @@ user space). Houseguest takes the VirtualBox route: the VMMDev and its shared-fo
 `tests\run_break.ps1` on a real VM. They cover file data both ways from 0 bytes to 64 MB, names, 1,000
 files, parallel writers, listings under load, Ctrl+C in a read, programs replaced on Windows, the run
 command, recovery after `kill -9`, shares removed and added, clock jumps, no network and VM resets.
-Logs go to `tests\results\`. See [docs/TESTING.md](docs/TESTING.md).
+They use only the VM your settings name and stop if it is not running; your shares are put back at the
+end. Logs go to `tests\results\`. See [docs/TESTING.md](docs/TESTING.md).
 
 ## License and provenance
 
-MIT (`LICENSE`). VMMDev.h and shflsvc.h are MIT, but they include headers under GPL-3.0 or CDDL-1.0, so
-this project defines the wire structures itself. Where each interface value was checked:
+MIT (`LICENSE`). VirtualBox's `VMMDev.h` and `shflsvc.h` carry the MIT notice, but they include headers
+under GPL-3.0-only OR CDDL-1.0 (`VBox/types.h`, `VBox/ostypes.h`), so this project defines the wire
+structures itself. Where each interface value was checked:
 [docs/PROVENANCE.md](docs/PROVENANCE.md). Notices for the MIT sources: `THIRD-PARTY-NOTICES.md`.
 
 ## How this was built

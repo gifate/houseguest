@@ -7,8 +7,10 @@
 # Every result is a PASS or FAIL line. Any other output line, a missing result (the count must be
 # exactly $Expected), a guest command that fails without a FAIL line, or a script error is a FAIL.
 # Writes tests\results\<date>-rw.log (PASS/FAIL only) and <date>-rw.info.log (with the INFO lines).
+# The VM is the user's (HOUSEGUEST_VM or the settings; houseguest test passes it as -Vm). If -Vm names
+# another VM, or the VM is not running, the script stops before it touches anything.
 param([string]$Share = "", [string]$RoShare = "",
-      [string]$GuestBin = "/data/home/root", [int]$RaceSeconds = 15)
+      [string]$GuestBin = "/data/home/root", [int]$RaceSeconds = 15, [string]$Vm = "")
 $ErrorActionPreference = "Stop"
 if (-not $Share) { $Share = Join-Path $PSScriptRoot "work\share-test" }   # ($PSScriptRoot can be empty in a 5.1 param default)
 if (-not $RoShare) { $RoShare = Join-Path $PSScriptRoot "work\share-ro" }
@@ -18,6 +20,10 @@ $HgDir = "/host/hgtest/hg-test"
 $Expected = 97
 $log = New-Object System.Collections.Generic.List[string]
 . (Join-Path $PSScriptRoot "lib.ps1")
+$userVm = $HgVm
+if ($Vm) { $env:HOUSEGUEST_VM = $Vm; $HgVm = $Vm }
+$why = Get-HgTestVmProblem $userVm
+if ($why) { Write-Output "FAIL $why"; exit 1 }
 
 try {
     # --- shares

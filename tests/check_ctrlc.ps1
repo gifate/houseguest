@@ -3,8 +3,12 @@
 # exit status 0 on PASS. run_break.ps1 has the same check; this script is small enough to break on purpose.
 $ErrorActionPreference = "Continue"
 $root = Split-Path $PSScriptRoot -Parent
-$env:HOUSEGUEST_HOME = Join-Path $PSScriptRoot "work\home-check"
+. (Join-Path $root "host\common.ps1")      # the user's settings first: they name the VM and the key
+$userVm = $HgVm
+Use-HgTestHome (Join-Path $PSScriptRoot "work\home-check")
 . (Join-Path $root "host\common.ps1")
+$why = Get-HgTestVmProblem $userVm
+if ($why) { "FAIL $why"; exit 1 }
 # A parent that started this script in a new process group (break_test.py does) turned Ctrl+C off for us,
 # and children inherit that: turn it back on, as in a normal console, before starting houseguest.
 Add-Type -Namespace HgCheck -Name Native -MemberDefinition @'
