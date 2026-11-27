@@ -8,7 +8,7 @@
 # makes). That folder must be plain itself, or the "plain" stand-ins are not: tests\work\temp-check in this
 # clone, else the same under the short name of tests\work, else houseguest-temp-check in TEMP or TMP (or under
 # their short name), else local\houseguest\temp-check in the VM folder (-Image, or the one in the settings).
-# Prints six PASS or FAIL lines, or one FAIL line when there is no such folder; exit status 0 only if all
+# Prints seven PASS or FAIL lines, or one FAIL line when there is no such folder; exit status 0 only if all
 # passed. run_break.ps1 runs this script too (with -Image from the user's settings), so its lines count there.
 # SPDX-License-Identifier: MIT
 param([string]$Image = "")
@@ -56,7 +56,8 @@ function Get-Want([string]$t) {
 
 # Invoke-HgInSdp in a new powershell.exe with these TEMP, TMP and TMPDIR; the command in the SDP environment
 # prints the three as the SDP's tools see them
-function Invoke-Sdp([string]$sdpArg, [string]$temp, [string]$tmpdir, [string]$repoArg, [string]$imageArg = "") {
+function Invoke-Sdp([string]$sdpArg, [string]$temp, [string]$tmpdir, [string]$repoArg, [string]$imageArg = "", [string]$homeArg = "") {
+    if (-not $homeArg) { $homeArg = Join-Path $base "home" }
     # (no progress records: with its error output redirected, powershell.exe writes them there as CLIXML)
     $child = @'
 $ProgressPreference = 'SilentlyContinue'
@@ -77,7 +78,7 @@ catch { "error: $($_.Exception.Message)" }
     $psi.EnvironmentVariables["TEMP"] = $temp
     $psi.EnvironmentVariables["TMP"] = $temp
     if ($tmpdir) { $psi.EnvironmentVariables["TMPDIR"] = $tmpdir }
-    $psi.EnvironmentVariables["HOUSEGUEST_HOME"] = Join-Path $base "home"
+    $psi.EnvironmentVariables["HOUSEGUEST_HOME"] = $homeArg       # (setup writes its run-in-sdp.bat there)
     $psi.EnvironmentVariables["HGC_COMMON"] = Join-Path $root "host\common.ps1"
     $psi.EnvironmentVariables["HGC_SDP"] = $sdpArg
     $psi.EnvironmentVariables["HGC_DIR"] = $base
@@ -118,6 +119,19 @@ $want = Get-Want $spTemp
 $r = Invoke-Sdp $sdp $spTemp $null $repo
 if ((Test-AllAre $r $want) -and $r.Note) { "PASS setup points TEMP, TMP and TMPDIR to a plain folder when TEMP has a space" }
 else { "FAIL TEMP with a space: wanted $want for all three, got $($r.Text)"; $fails++ }
+
+# 2b. TEMP and the settings folder with an accented letter (as under a user name like "Jose" with an acute e,
+#     a letter that the Japanese code page does not have): the same, and setup's batch file in that settings
+#     folder runs
+$acTemp = Join-Path $base ("caf" + [char]0xE9)
+$acHome = Join-Path $base ("home-caf" + [char]0xE9)
+New-Item -ItemType Directory -Force $acTemp, $acHome | Out-Null
+$want = Get-Want $acTemp
+$r = Invoke-Sdp $sdp $acTemp $null $repo "" $acHome
+if ((Test-AllAre $r $want) -and $r.Note -and (Test-Path -LiteralPath $want -PathType Container) -and (Test-Path -LiteralPath (Join-Path $acHome "run-in-sdp.bat"))) {
+    "PASS setup points TEMP, TMP and TMPDIR to a plain folder when TEMP has an accented letter, also from a settings folder with one"
+} else { "FAIL TEMP with an accented letter: wanted $want for all three, got $($r.Text)"; $fails++ }
+"INFO accented TEMP: the SDP saw $($r.Seen['TEMP'])"
 
 # 3. In a window where qnxsdp-env.bat ran before TEMP and TMP were made plain, TMPDIR still holds the old TEMP
 $r = Invoke-Sdp "env" $plain $jpTemp $repo

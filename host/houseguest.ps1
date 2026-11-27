@@ -13,7 +13,7 @@
 #                                              is quoted; for pipes or &&: run sh -c "a && b"
 #   houseguest run --cancel                    stop every command houseguest run started on QNX
 #   houseguest sh [command]                    a shell on QNX (ssh)
-#   houseguest status [--json]                 VM, houseguestd, shares, address, QNX version, clock
+#   houseguest status [--json]                 VM, houseguestd, run (off with -R), shares, address, QNX, clock
 #   houseguest doctor                          check VirtualBox, the VM, its network, the SDP, the key
 #   houseguest down                            write the VM's disks out and turn it off
 #   houseguest test [--yes]                    build and copy the test programs, run the test scripts
@@ -114,10 +114,19 @@ function Get-QnxPath([string]$winPath) {
     return "/host/$($hit.Name)"
 }
 
-function Get-ClockDiff {
-    $o = (@(Invoke-QnxQuiet "grep '^clock ' /dev/houseguest") -join ' ')
+function Get-ClockDiff([string[]]$lines) {
+    if (-not $PSBoundParameters.ContainsKey('lines')) { $lines = @(Invoke-QnxQuiet "grep '^clock ' /dev/houseguest") }
+    $o = (@($lines) -join ' ')
     if ($o -match 'clock host-qnx (-?\d+) ms') { return [int]$Matches[1] }
     return $null
+}
+# whether houseguest run works without the network: "on"; "off (-R)" when houseguestd was started with -R
+# (its /dev/houseguest says so); "not ready" when it does not offer it for another reason. Either way without
+# it, houseguest run uses ssh. $lines: the clock and run lines of /dev/houseguest.
+function Get-RunState([string[]]$lines) {
+    if ((Get-Prop "/Houseguest/RunReady") -eq "1") { return "on" }
+    if (@($lines | Where-Object { "$_" -match '^run off \(-R\)' }).Count -gt 0) { return "off (-R)" }
+    return "not ready"
 }
 
 # --- run without a network: jobs and output go through the share "hg-run" (%USERPROFILE%\.houseguest\run)
@@ -276,14 +285,16 @@ switch ($cmd) {
         # mkqnximage names the VirtualBox VM after the image's host name
         foreach ($l in [IO.File]::ReadAllLines($optFile)) { if ($l -match "^OPT_HOSTNAME='(.+)'$") { if (-not $env:HOUSEGUEST_VM) { $Vm = $Matches[1]; $HgVm = $Vm } } }
         $plainDir = Get-HgPlainPath $dir    # mkqnximage is not tested with spaces in its folder (Japanese letters worked)
+        # ask before anything is built or written: an N leaves the VM folder as it was (also a -R that the user
+        # added to the houseguestd line, which Install-Image writes again without it; tests\check_setup_no.ps1)
+        if (-not $yes) {
+            Write-Output "Rebuilding the image's system partition also recreates its data partition: files under /data in the VM are deleted. The VM '$Vm' is stopped first if it runs."
+            if (-not (Confirm-Hg "Continue? (y/N)")) { Stop-Houseguest "stopped; nothing was built, and $dir was not changed" 0 }
+        }
         Write-Output "building houseguestd"
         $rc = Invoke-InSdp $repo "call `"%HG_DIR%\build.cmd`"" $dir
         if ($rc -ne 0) { Stop-Houseguest "build failed (exit $rc)" }
         Install-Image $dir
-        if (-not $yes) {
-            Write-Output "Rebuilding the image's system partition also recreates its data partition: files under /data in the VM are deleted. The VM '$Vm' is stopped first if it runs."
-            if (-not (Confirm-Hg "Continue? (y/N)")) { Stop-Houseguest "stopped; nothing rebuilt (houseguestd is in $dir\local)" 0 }
-        }
         if (Test-Running) {
             # (VBoxManage's progress line, 0%...100%, said nothing about why the VM went off)
             Write-Output "stopping the VM '$Vm' to rebuild its image (houseguest up starts it again)"
@@ -404,7 +415,7 @@ switch ($cmd) {
     }
     "status" {
         $json = $rest -contains "--json"
-        $st = [ordered]@{ vm = $Vm; vm_state = (Get-VmState); houseguestd = "not running"; answers = $false; address = $null;
+        $st = [ordered]@{ vm = $Vm; vm_state = (Get-VmState); houseguestd = "not running"; answers = $false; run = $null; address = $null;
                           qnx = $null; version = $null; clock_ms = $null; shares = @() }
         if ($st.vm_state -eq "running") {
             $st.address = Get-HgIp
@@ -413,7 +424,12 @@ switch ($cmd) {
             if ((Get-Prop "/Houseguest/Ready") -eq "1") { $st.houseguestd = "ready" }
             if ($st.houseguestd -eq "ready" -or $st.address) {
                 $st.answers = Test-Answers "/host"
-                if ($st.answers) { $st.houseguestd = "ready"; $st.clock_ms = Get-ClockDiff } elseif ($st.houseguestd -eq "ready") { $st.houseguestd = "does not answer" }
+                if ($st.answers) {
+                    $st.houseguestd = "ready"
+                    $dev = @(Invoke-QnxQuiet "grep -e '^clock ' -e '^run ' /dev/houseguest")
+                    $st.clock_ms = Get-ClockDiff $dev
+                    $st.run = Get-RunState $dev       # (tests\check_status_run.ps1)
+                } elseif ($st.houseguestd -eq "ready") { $st.houseguestd = "does not answer" }
             }
             $st.shares = @(Get-Shares | Where-Object { $_.Name -ne "hg-run" } | ForEach-Object { [ordered]@{ name = $_.Name; path = $_.Path } })
         }
@@ -421,6 +437,7 @@ switch ($cmd) {
         else {
             Write-Output "vm          $($st.vm) ($($st.vm_state))"
             Write-Output "houseguestd $($st.houseguestd)$(if ($st.version) { " $($st.version)" })"
+            if ($st.run -and $st.run -ne "on") { Write-Output "run         $($st.run): houseguest run uses ssh" }
             if ($st.address) { Write-Output "address     $($st.address)" }
             if ($st.qnx) { Write-Output "qnx         $($st.qnx)" }
             if ($st.clock_ms -ne $null) { Write-Output "clock       $(if ([math]::Abs($st.clock_ms) -lt 100) { 'in step with the host' } else { 'being brought in step' })" }

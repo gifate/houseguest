@@ -98,7 +98,9 @@ Command Prompt of the Quick start, where `qnxsdp-env.bat` ran:
    mkqnximage --build=s
    ```
 
-4. Start the VM again with `houseguest up`.
+4. Start the VM again with `houseguest up`. Now `houseguest status` shows that run is off: its `run`
+   line says `off (-R): houseguest run uses ssh`.
 
 With `-R`, `houseguest run` uses ssh. `houseguest setup` writes the `houseguestd` line again without
-`-R`, so do these steps again after each `setup`.
+`-R`, so do these steps again after each `setup`. If you answer N to its question, `setup` changes
+nothing.

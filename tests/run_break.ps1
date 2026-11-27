@@ -19,7 +19,7 @@ $userImage = "$($HgSettings.image)"        # (check_temp.ps1 may work in the VM 
 if (-not $Vm) { $Vm = $userVm }
 Use-HgTestHome (Join-Path $PSScriptRoot "work\home") $Vm
 $t = $Work
-$Expected = 75
+$Expected = 79
 $log = New-Object System.Collections.Generic.List[string]
 . (Join-Path $PSScriptRoot "lib.ps1")      # (common.ps1 again, now with the test's settings and the same VM)
 $why = Get-HgTestVmProblem $userVm
@@ -178,12 +178,14 @@ try {
     foreach ($l in @(& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "check_help.ps1"))) { Add-Result "$l" }
     # the SDP in a window without qnxsdp-env.bat: the folder setup saves, and doctor there (3 lines)
     foreach ($l in @(& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "check_sdp.ps1"))) { Add-Result "$l" }
-    # TEMP and TMP with a space or a non-ASCII letter, which mkqnximage cannot use: setup makes them plain (6 lines)
+    # TEMP and TMP with a space or a non-ASCII letter, which mkqnximage cannot use: setup makes them plain (7 lines)
     $imageArg = @(); if ($userImage) { $imageArg = @("-Image", $userImage) }   # (5.1 drops an empty argument)
     foreach ($l in @(& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "check_temp.ps1") @imageArg)) { Add-Result "$l" }
     # ssh says nothing on a first login and still stops on a changed host key, also with known_hosts in a
-    # folder with a space (4 lines)
+    # folder with a space or an accented letter (5 lines)
     foreach ($l in @(& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "check_ssh_quiet.ps1") -Vm $HgVm)) { Add-Result "$l" }
+    # setup answered N at its question changes nothing in a VM folder (a stand-in; 1 line)
+    foreach ($l in @(& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "check_setup_no.ps1"))) { Add-Result "$l" }
     $ErrorActionPreference = "Stop"
     $r = Invoke-HgTimed $Work @("run", "--", "sh", "-c", "echo first; sleep 3; echo second")
     $first = @($r.Lines | Where-Object { $_.Line -eq 'first' })
@@ -257,6 +259,10 @@ try {
     $r = Invoke-Houseguest status --json
     $j = $null; try { $j = ($r.Out -join "`n") | ConvertFrom-Json } catch { }
     if ($r.Rc -eq 0 -and $j -and $j.houseguestd -eq 'ready' -and $j.answers -eq $true -and $j.address -eq $ip -and $j.clock_ms -ne $null) { Add-Result "PASS houseguest status --json is valid JSON with the same facts and the clock difference" } else { Add-Result "FAIL status --json: $($r.Text)" }
+    # status says when run is off: houseguestd restarted with -R, then without flags again (1 line)
+    $ErrorActionPreference = "Continue"
+    foreach ($l in @(& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "check_status_run.ps1") -Vm $HgVm)) { Add-Result "$l" }
+    $ErrorActionPreference = "Stop"
     $r = Invoke-Houseguest sh "df -k /host/hgup"
     $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($Work))
     $kb = $null; foreach ($l in $r.Out) { if ($l -match '^/host/hgup\s+(\d+)\s') { $kb = [double]$Matches[1] } }

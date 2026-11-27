@@ -4,7 +4,8 @@
 # its error. Uses its own known_hosts in tests\work\ssh-check. Then the same two steps with known_hosts in a
 # folder with a space in its name (as under a user name like "First Last"; ssh splits that option at spaces),
 # once as Houseguest passes it (the short name of the folder) and once in the form for a folder without a short
-# name (an ssh config file given with -F). Prints four PASS or FAIL lines; exit status 0 only if all passed.
+# name (an ssh config file given with -F); and once with known_hosts in a folder with an accented letter.
+# Prints five PASS or FAIL lines; exit status 0 only if all passed.
 # run_break.ps1 runs this script too (with -Vm), so its lines count there.
 # SPDX-License-Identifier: MIT
 param([string]$Vm = "")
@@ -95,6 +96,31 @@ foreach ($form in "short name", "config file") {
     else { "FAIL known_hosts in a folder with a space ($form): option '$optKh', first rc=$($r1.Rc) saved=$saved stray=$(Test-Path -LiteralPath $stray) stderr='$($r1.Err)', changed rc=$($r2.Rc) stderr='$($r2.Err)'"; $fails++ }
     [IO.File]::WriteAllText($spKh, "")
 }
+
+# 5. known_hosts in a folder with an accented letter and no space (as under a user name like "Jose" with an
+#    acute e, a letter that the Japanese code page does not have): Houseguest passes the path as it is; the
+#    first login saves the host key in that file and a changed key still stops ssh. A conversion to that code
+#    page would not fail: it gives "cafe" (best fit), so a folder of that name is there to catch a key saved in it
+$acName = "caf" + [char]0xE9
+$acDir = Join-Path $PSScriptRoot "work\ssh-check\$acName"
+$decoy = Join-Path $PSScriptRoot "work\ssh-check\cafe"
+New-Item -ItemType Directory -Force $acDir, $decoy | Out-Null
+$acKh = Join-Path $acDir "known_hosts"
+Get-ChildItem -LiteralPath $decoy -Force | Remove-Item -Force
+$keepState = $HgState; $HgState = $acDir
+$o = @(Get-HgSshOpts)
+$HgState = $keepState
+$ukhf = @($o | Where-Object { $_ -like 'UserKnownHostsFile=*' })
+[IO.File]::WriteAllText($acKh, "")
+$r1 = Invoke-Ssh 'echo houseguest-ssh-ok' $o
+$saved = [IO.File]::ReadAllText($acKh) -match ("(?m)^" + [regex]::Escape($alias) + " ")
+[IO.File]::WriteAllText($acKh, "$alias ssh-ed25519 $([Convert]::ToBase64String($blob))`n")
+$r2 = Invoke-Ssh 'echo houseguest-ssh-ok' $o
+$others = @(Get-ChildItem -LiteralPath $decoy -Force | ForEach-Object { "cafe\" + $_.Name })
+if ($ukhf.Count -eq 1 -and $ukhf[0] -eq "UserKnownHostsFile=$acKh" -and $r1.Rc -eq 0 -and $r1.Err -eq "" -and $saved -and $others.Count -eq 0 -and
+    $r2.Rc -ne 0 -and $r2.Err -match 'Host key verification failed') { "PASS known_hosts in a folder with an accented letter: the first login saves the host key there and a changed key still stops ssh" }
+else { "FAIL known_hosts in a folder with an accented letter: option '$ukhf', first rc=$($r1.Rc) saved=$saved other files='$($others -join ',')' stderr='$($r1.Err)', changed rc=$($r2.Rc) stderr='$($r2.Err)'"; $fails++ }
+[IO.File]::WriteAllText($acKh, "")
 
 if ($fails -gt 0) { exit 1 }
 exit 0

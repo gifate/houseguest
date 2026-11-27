@@ -156,8 +156,12 @@ agent wrote the C and PowerShell code, ran the tests on a QNX 8.0 VM and wrote t
 AI review sessions read the code and the test logs. The problems they found were fixed, and most of
 them now have a test.
 
+I decided to enter the QNX hackathon.
+I set the goal and the budget limits, not the technical details.
+I decide what is published.
+
 Oracle, Java, MySQL, and NetSuite are registered trademarks of Oracle and/or its affiliates. VirtualBox
-is a registered trademark of Oracle and/or its affiliates. QNX is a trademark of BlackBerry Limited.
-Microsoft, PowerShell and Windows are trademarks of the Microsoft group of companies. Other names may be
-trademarks of their respective owners. Houseguest is an independent project. It is not affiliated with
-or endorsed by Oracle, BlackBerry or Microsoft.
+is a registered trademark of Oracle and/or its affiliates. QNX is a trademark or registered trademark of
+BlackBerry Limited. Microsoft, PowerShell and Windows are trademarks of the Microsoft group of companies.
+Other names may be trademarks of their respective owners. Houseguest is an independent project. It is
+not affiliated with or endorsed by Oracle, BlackBerry or Microsoft.

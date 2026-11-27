@@ -212,5 +212,5 @@ Duration: 2:00
 - Wrap the device in a resource manager, so other programs use it with `open()` and `read()`.
 
 Oracle, Java, MySQL, and NetSuite are registered trademarks of Oracle and/or its affiliates. VirtualBox
-is a registered trademark of Oracle and/or its affiliates. QNX is a trademark of BlackBerry Limited.
-Other names may be trademarks of their respective owners.
+is a registered trademark of Oracle and/or its affiliates. QNX is a trademark or registered trademark of
+BlackBerry Limited. Other names may be trademarks of their respective owners.

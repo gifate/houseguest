@@ -11,8 +11,9 @@ houseguest status --json
 ```
 
 Read the JSON: `vm_state` must be `running`, `houseguestd` must be `ready` and `answers` must be `true`.
-`shares` lists the Windows folders and their names under `/host`. Exit status: 0 ready, 2 houseguestd
-does not answer, 3 the VM is not running.
+`shares` lists the Windows folders and their names under `/host`. `run` is `on` when `houseguest run`
+needs no network; `off (-R)` means it was turned off and `houseguest run` uses ssh. Exit status: 0
+ready, 2 houseguestd does not answer, 3 the VM is not running.
 
 - VM not running: `houseguest up`
 - houseguestd does not answer: `houseguest restart`
