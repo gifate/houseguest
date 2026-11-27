@@ -19,7 +19,7 @@ $userImage = "$($HgSettings.image)"        # (check_temp.ps1 may work in the VM 
 if (-not $Vm) { $Vm = $userVm }
 Use-HgTestHome (Join-Path $PSScriptRoot "work\home") $Vm
 $t = $Work
-$Expected = 72
+$Expected = 74
 $log = New-Object System.Collections.Generic.List[string]
 . (Join-Path $PSScriptRoot "lib.ps1")      # (common.ps1 again, now with the test's settings and the same VM)
 $why = Get-HgTestVmProblem $userVm
@@ -181,7 +181,8 @@ try {
     # TEMP and TMP with a space or a non-ASCII letter, which mkqnximage cannot use: setup makes them plain (6 lines)
     $imageArg = @(); if ($userImage) { $imageArg = @("-Image", $userImage) }   # (5.1 drops an empty argument)
     foreach ($l in @(& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "check_temp.ps1") @imageArg)) { Add-Result "$l" }
-    # ssh says nothing on a first login and still stops on a changed host key (2 lines)
+    # ssh says nothing on a first login and still stops on a changed host key, also with known_hosts in a
+    # folder with a space (4 lines)
     foreach ($l in @(& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "check_ssh_quiet.ps1") -Vm $HgVm)) { Add-Result "$l" }
     $ErrorActionPreference = "Stop"
     $r = Invoke-HgTimed $Work @("run", "--", "sh", "-c", "echo first; sleep 3; echo second")

@@ -48,7 +48,8 @@ of each log names the commit, the VirtualBox version, the VM's memory, the QNX r
   `houseguest doctor` in a window without `qnxsdp-env.bat` finds the SDP folder `setup` saved, that
   `setup` gives the SDP's tools a plain TEMP and TMP when the user's have a space or Japanese letters
   (`mkqnximage` cannot use them), and that the first ssh login prints no known-hosts warning while a
-  changed host key still stops ssh.
+  changed host key still stops ssh, also when the settings folder has a space in its path (as under a
+  user name like "First Last").
 
 Each script also proved that it can fail. The checks added after a review were run against the code
 before the fix they guard, and the interrupt counters were checked with a build that never wakes on

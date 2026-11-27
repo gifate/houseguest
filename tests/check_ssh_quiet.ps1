@@ -1,8 +1,11 @@
 # Quick check (the VM running with houseguestd, the key): ssh as Houseguest runs it (Get-HgSshOpts in
 # host\common.ps1). The first login with an empty known_hosts prints nothing on stderr (no "Permanently added
 # ... to the list of known hosts" warning) and saves the VM's host key; a changed host key still stops ssh with
-# its error. Uses its own known_hosts in tests\work\ssh-check. Prints two PASS or FAIL lines; exit status 0
-# only if both passed. run_break.ps1 runs this script too (with -Vm), so its lines count there.
+# its error. Uses its own known_hosts in tests\work\ssh-check. Then the same two steps with known_hosts in a
+# folder with a space in its name (as under a user name like "First Last"; ssh splits that option at spaces),
+# once as Houseguest passes it (the short name of the folder) and once in the form for a folder without a short
+# name (an environment variable). Prints four PASS or FAIL lines; exit status 0 only if all passed.
+# run_break.ps1 runs this script too (with -Vm), so its lines count there.
 # SPDX-License-Identifier: MIT
 param([string]$Vm = "")
 $ErrorActionPreference = "Stop"
@@ -16,11 +19,12 @@ $kh = Join-Path $HgState "known_hosts"
 $alias = "houseguest-$HgVm"
 $fails = 0
 
-# ssh.exe with Houseguest's options; stdout and stderr apart
-function Invoke-Ssh([string]$cmd) {
+# ssh.exe with Houseguest's options (or $opts); stdout and stderr apart
+function Invoke-Ssh([string]$cmd, [string[]]$opts = @()) {
     $psi = New-Object Diagnostics.ProcessStartInfo
     $psi.FileName = "ssh.exe"
-    $parts = @(Get-HgSshOpts) + @((Get-HgTarget), $cmd)
+    if ($opts.Count -eq 0) { $opts = @(Get-HgSshOpts) }
+    $parts = @($opts) + @((Get-HgTarget), $cmd)
     $psi.Arguments = (($parts | ForEach-Object { '"' + ($_ -replace '"', '\"') + '"' }) -join ' ')
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
@@ -53,6 +57,33 @@ $r = Invoke-Ssh 'echo houseguest-ssh-ok'
 if ($r.Rc -ne 0 -and -not ($r.Out -contains 'houseguest-ssh-ok') -and $r.Err -match 'Host key verification failed') { "PASS a changed host key still stops ssh with its error" }
 else { "FAIL changed host key: rc=$($r.Rc) out=$($r.Out -join ',') stderr='$($r.Err)'"; $fails++ }
 [IO.File]::WriteAllText($kh, "")
+
+# 3 and 4. known_hosts in a folder with a space: the first login saves the key in that file (not in one named
+# after the part before the space) and a changed key still stops ssh
+$spDir = Join-Path $PSScriptRoot "work\ssh-check\with space"
+New-Item -ItemType Directory -Force $spDir | Out-Null
+$spKh = Join-Path $spDir "known_hosts"
+$stray = Join-Path $PSScriptRoot "work\ssh-check\with"
+foreach ($form in "short name", "environment variable") {
+    # the options Houseguest gives ssh when its settings folder is $spDir (and, for the second form, that
+    # option as it is made for a folder without a short name)
+    $keepState = $HgState; $HgState = $spDir
+    $o = @(Get-HgSshOpts)
+    $HgState = $keepState
+    if ($form -ne "short name") { $o = @($o | ForEach-Object { if ($_ -like 'UserKnownHostsFile=*') { Get-HgKnownHostsOpt $spDir -NoShort } else { $_ } }) }
+    $optKh = @($o | Where-Object { $_ -like 'UserKnownHostsFile=*' })[0]
+    if (Test-Path -LiteralPath $stray) { Remove-Item -LiteralPath $stray -Force }
+    [IO.File]::WriteAllText($spKh, "")
+    $r1 = Invoke-Ssh 'echo houseguest-ssh-ok' $o
+    $saved = [IO.File]::ReadAllText($spKh) -match ("(?m)^" + [regex]::Escape($alias) + " ")
+    [IO.File]::WriteAllText($spKh, "$alias ssh-ed25519 $([Convert]::ToBase64String($blob))`n")
+    $r2 = Invoke-Ssh 'echo houseguest-ssh-ok' $o
+    $wantForm = if ($form -eq "short name") { $optKh -notmatch '\s' -and $optKh -notmatch '\$\{' } else { $optKh -eq 'UserKnownHostsFile=${HG_KNOWN_HOSTS}' }
+    if ($wantForm -and $r1.Rc -eq 0 -and $r1.Err -eq "" -and $saved -and -not (Test-Path -LiteralPath $stray) -and
+        $r2.Rc -ne 0 -and $r2.Err -match 'Host key verification failed') { "PASS known_hosts in a folder with a space ($form): the first login saves the host key there and a changed key still stops ssh" }
+    else { "FAIL known_hosts in a folder with a space ($form): option '$optKh', first rc=$($r1.Rc) saved=$saved stray=$(Test-Path -LiteralPath $stray) stderr='$($r1.Err)', changed rc=$($r2.Rc) stderr='$($r2.Err)'"; $fails++ }
+    [IO.File]::WriteAllText($spKh, "")
+}
 
 if ($fails -gt 0) { exit 1 }
 exit 0
