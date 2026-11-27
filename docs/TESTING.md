@@ -59,8 +59,8 @@ of each log names the commit, the VirtualBox version, the VM's memory, the QNX r
 Each script also proved that it can fail. The checks added after a review were run against the code
 before the fix they guard, and the interrupt counters were checked with a build that never wakes on
 interrupts. The small `tests\check_*.ps1` scripts repeat single checks so they can be broken on purpose
-quickly. Each of them runs the `houseguest` command itself, the way a person types it, so a check fails
-when the command stops doing its part. `check_test_vm.ps1` checks that the scripts above use the user's
+quickly. The checks of the `houseguest` command run the command itself, the way a person types it, so a
+check fails when the command stops doing its part. `check_test_vm.ps1` checks that the scripts above use the user's
 VM and stop otherwise (it uses VM names that do not exist, so it starts nothing). `check_help.ps1` and
 `check_setup_no.ps1` need no VM and no SDP (`check_setup_no.ps1` answers N in a console of its own,
 with a stand-in VM folder in `tests\work`). `check_sdp.ps1` and `check_temp.ps1` need VirtualBox, but
