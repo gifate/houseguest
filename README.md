@@ -17,13 +17,17 @@ Hello from QNX 8.0.0 on x86pc
 1. Watch the video (under three minutes, linked on the Devpost page).
 2. Read what the tests check in [docs/TESTING.md](docs/TESTING.md). `houseguest test` runs them on your
    VM and writes one PASS or FAIL line per check to `tests\results\` on your PC.
-3. Run it on Windows 11 with VirtualBox 7.2 and the QNX SDP 8.0, following the Quick start below.
+3. Run it on Windows 11 with VirtualBox 7.2, the QNX SDP 8.0 and Git for Windows, following the Quick
+   start below.
 
 Built and tested with: QNX SDP 8.0.6; an x86_64 VM made by `mkqnximage --type=vbox` on VirtualBox
 7.2.22 (a VirtualBox VM is a valid target, [forum topic 45859](https://qnx.devpost.com/forum_topics/45859-does-a-qnx-8-0-x86_64-image-running-in-virtualbox-count-as-a-valid-target-for-submission));
 the toolchain `qcc -Vgcc_ntox86_64`; Windows 11.
 
 ## Quick start
+
+You need VirtualBox 7.2, the QNX SDP 8.0 and [Git for Windows](https://git-scm.com/download/win) for
+`git clone` (open the window after installing it, so `git` is on its PATH).
 
 Type all three steps in one window, in order. The commands are for a Command Prompt, so the first line is
 `cmd`: in PowerShell (what Windows Terminal opens by default) it turns the window into a Command Prompt; in
@@ -59,10 +63,11 @@ a Command Prompt it starts another one, which does no harm. The second line sets
    ```
 
 `setup` builds `houseguestd` with `qcc`, adds it to the VM image with mkqnximage snippets and rebuilds the
-image's system partition. This empties `/data` in the VM, so it asks first (from a script or an agent,
-where nobody can answer, it stops unless you add `--yes`). It saves the VM name, the key and the SDP
-folder in the settings. `houseguest doctor` checks VirtualBox, the VM and its network, the SDP and the ssh
-key, and says how to fix each problem. `houseguest run` passes each word as one argument; for pipes or
+image's system partition. It turns the VM off for that, so `doctor` right after it skips the `houseguestd`
+checks; `houseguest up` starts the VM again. The rebuild empties `/data` in the VM, so `setup` asks first
+(from a script or an agent, where nobody can answer, it stops unless you add `--yes`). It saves the VM
+name, the key and the SDP folder in the settings. `houseguest doctor` checks VirtualBox, the VM and its
+network, the SDP and the ssh key, and says how to fix each problem. `houseguest run` passes each word as one argument; for pipes or
 `&&`, use `houseguest run sh -c "a && b"`. `houseguest down` writes the VM's disks out and turns it off;
 `houseguest up` starts it again. In a new window, type `cmd` and the `set PATH` line again; `houseguest`
 finds the VM, the key and the SDP in its settings, but your own `qcc` needs `qnxsdp-env.bat` again.

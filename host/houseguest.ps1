@@ -220,38 +220,17 @@ function Invoke-QnxQuiet([string]$cmdline) {
     $a = Get-SshArgs $ip
     return @(& ssh.exe @a $cmdline 2>$null)
 }
-function Test-OddPath([string]$p) { return ($p -match ' ') -or ($p -match '[^\x00-\x7F]') }
-# qcc, mkqnximage and cmd.exe batch lines fail on spaces and non-ASCII letters: use the folder's short (8.3) name,
-# which Windows keeps for most folders on the system drive. $null if there is none.
-function Get-PlainPath([string]$p) {
-    if (-not (Test-OddPath $p)) { return $p }
-    $s = $null
-    try { $s = (New-Object -ComObject Scripting.FileSystemObject).GetFolder($p).ShortPath } catch { $s = $null }
-    if ($s -and -not (Test-OddPath $s)) { return $s }
-    return $null
-}
-
 # "env" where qnxsdp-env.bat ran, else the SDP folder (QNX_SDP or the one setup saved), else $null
 function Find-Sdp {
     if ($env:QNX_HOST -and $env:QNX_TARGET) { return "env" }
     return Get-HgSdpDir
 }
 
-# run a command in the SDP environment with VirtualBox on PATH (one .bat: %PATH% must expand after the SDP set it)
+# run a command in the SDP environment with VirtualBox on PATH, TEMP and TMP plain (Invoke-HgInSdp in common.ps1)
 function Invoke-InSdp([string]$dir, [string]$cmdline) {
     $sdp = Find-Sdp
     if (-not $sdp) { Stop-Houseguest "QNX SDP 8.0 not found: run qnxsdp-env.bat first or set QNX_SDP to the SDP folder" }
-    $bat = Join-Path $HgHome "run-in-sdp.bat"
-    New-Item -ItemType Directory -Force $HgHome | Out-Null
-    # The folders go in through environment variables: cmd.exe reads a .bat file in the console code page,
-    # so a path with Japanese or accented letters written into the file would arrive garbled.
-    $env:HG_SDP = $sdp; $env:HG_DIR = $dir; $env:HG_VBOXDIR = Split-Path $vb
-    $lines = @("@echo off")
-    if ($sdp -ne "env") { $lines += "call `"%HG_SDP%\qnxsdp-env.bat`" >nul", "@echo off" }   # the SDP script turns echo on
-    $lines += "set `"PATH=%HG_VBOXDIR%;%PATH%`"", "cd /d `"%HG_DIR%`"", $cmdline
-    [IO.File]::WriteAllLines($bat, $lines)
-    & cmd /c "`"$bat`"" | Out-Host
-    return $LASTEXITCODE
+    try { return (Invoke-HgInSdp $sdp $dir $cmdline $repo) } catch { Stop-Houseguest $_.Exception.Message }
 }
 
 function Install-Image([string]$dir) {
@@ -292,7 +271,7 @@ switch ($cmd) {
         if (-not (Test-Path -LiteralPath $optFile)) { Stop-Houseguest "$dir has no local\options (make the VM with mkqnximage --type=vbox first)" }
         # mkqnximage names the VirtualBox VM after the image's host name
         foreach ($l in [IO.File]::ReadAllLines($optFile)) { if ($l -match "^OPT_HOSTNAME='(.+)'$") { if (-not $env:HOUSEGUEST_VM) { $Vm = $Matches[1]; $HgVm = $Vm } } }
-        $plainDir = Get-PlainPath $dir      # mkqnximage is not tested with spaces or non-ASCII letters in its folder
+        $plainDir = Get-HgPlainPath $dir    # mkqnximage is not tested with spaces in its folder (Japanese letters worked)
         Write-Output "building houseguestd"
         $rc = Invoke-InSdp $repo "call `"%HG_DIR%\build.cmd`""
         if ($rc -ne 0) { Stop-Houseguest "build failed (exit $rc)" }
@@ -301,9 +280,13 @@ switch ($cmd) {
             Write-Output "Rebuilding the image's system partition also recreates its data partition: files under /data in the VM are deleted. The VM '$Vm' is stopped first if it runs."
             if (-not (Confirm-Hg "Continue? (y/N)")) { Stop-Houseguest "stopped; nothing rebuilt (houseguestd is in $dir\local)" 0 }
         }
-        if (Test-Running) { & $vb controlvm $Vm poweroff | Out-Null; Start-Sleep -Seconds 2 }
+        if (Test-Running) {
+            # (VBoxManage's progress line, 0%...100%, said nothing about why the VM went off)
+            Write-Output "stopping the VM '$Vm' to rebuild its image (houseguest up starts it again)"
+            & $vb controlvm $Vm poweroff 2>$null | Out-Null; Start-Sleep -Seconds 2
+        }
         $rc = Invoke-InSdp $(if ($plainDir) { $plainDir } else { $dir }) "call mkqnximage --build=s"
-        if ($rc -ne 0) { Stop-Houseguest "mkqnximage failed (exit $rc)$(if (-not $plainDir) { "; its folder '$dir' has a space or a non-ASCII letter, which mkqnximage was not tested with: try a plain path like C:\qnxvm" })" }
+        if ($rc -ne 0) { Stop-Houseguest "mkqnximage failed (exit $rc), see its output above$(if (-not $plainDir) { "; if it cannot use the folder '$dir' (it has a space or a non-ASCII letter and no plain short name), try a plain path like C:\qnxvm" })" }
         $HgSettings.image = $dir
         $HgSettings.vm = $Vm
         # the SDP that just built houseguestd: a later window without qnxsdp-env.bat (doctor, setup, test) finds it
@@ -313,7 +296,7 @@ switch ($cmd) {
         if ($env:HOUSEGUEST_KEY -and (Test-Path -LiteralPath $env:HOUSEGUEST_KEY -PathType Leaf)) { $HgSettings.key = [IO.Path]::GetFullPath($env:HOUSEGUEST_KEY) }
         Save-HgSettings $HgSettings
         if (-not (Get-VmState)) { Write-Output "note: VirtualBox has no VM named '$Vm' yet; start the image once with mkqnximage --run, or set HOUSEGUEST_VM" }
-        Write-Output "done: houseguestd starts with the VM '$Vm'. Next: houseguest share add <name> <folder>, then houseguest up"
+        Write-Output "done: houseguestd starts with the VM '$Vm', which is off now. Next: houseguest share add <name> <folder>, then houseguest up"
         exit 0
     }
     "share" {

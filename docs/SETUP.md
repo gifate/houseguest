@@ -11,6 +11,18 @@ step 1, where the SDP's `qnxsdp-env.bat` ran. If you already have a VM made with
   create one and enable its DHCP server.
 - Use a key without a passphrase. Houseguest runs `ssh` without prompts (`BatchMode`), so a key that asks
   for a passphrase cannot log in.
+- `mkqnximage` stops with `Failed to create ifs boot image`, and makes no VM, when the path of the TEMP
+  folder has a space or Japanese letters (other non-ASCII letters were not tried). TEMP is under your user
+  folder, so this happens when your Windows user name has them; `echo %TEMP%` shows the path. If it has
+  them, first type these lines in this window (any folder with a plain path will do):
+
+  ```
+  mkdir C:\qnxtmp
+  set TEMP=C:\qnxtmp
+  set TMP=C:\qnxtmp
+  ```
+
+  `houseguest setup` in step 3 does not need them: it finds a plain folder for its own `mkqnximage`.
 
 ## Make the VM
 

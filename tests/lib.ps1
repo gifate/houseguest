@@ -101,7 +101,7 @@ function Get-RunHeader {
     $mem = ""; foreach ($l in @(& $HgVBox showvminfo $HgVm --machinereadable 2>$null)) { if ($l -match '^memory=(\d+)$') { $mem = "$($Matches[1]) MB" } }
     $qnx = (@(Invoke-Qnx 'uname -srm' 2>$null) -join ' ')
     $outHash = "missing"; $f = Join-Path $root "out\houseguestd"
-    if (Test-Path $f) { $outHash = (Get-FileHash $f -Algorithm SHA256).Hash.Substring(0, 16).ToLower() }
+    if (Test-Path $f) { $outHash = (Get-FileHash $f -Algorithm SHA256).Hash.ToLower() }   # all 64 digits, as openssl dgst -sha256 prints them on QNX
     # the product name, as Windows 11 still reports version 10.0 (10.0.26300 is Windows 11)
     $os = "Windows $([Environment]::OSVersion.Version)"
     try { $w = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop; $os = "$($w.Caption), build $($w.BuildNumber)" } catch { }

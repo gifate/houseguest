@@ -52,6 +52,65 @@ function Get-HgSdpDir {
     return $null
 }
 
+function Test-HgOddPath([string]$p) { return ($p -match ' ') -or ($p -match '[^\x00-\x7F]') }
+# qcc, mkqnximage and cmd.exe batch lines fail on spaces and non-ASCII letters: use the folder's short (8.3) name,
+# which Windows keeps for most folders on the system drive. $null if there is none (or it is not plain either:
+# a short name can keep Japanese letters).
+function Get-HgPlainPath([string]$p) {
+    if (-not (Test-HgOddPath $p)) { return $p }
+    $s = $null
+    try { $s = (New-Object -ComObject Scripting.FileSystemObject).GetFolder($p).ShortPath } catch { $s = $null }
+    if ($s -and -not (Test-HgOddPath $s)) { return $s }
+    return $null
+}
+
+# mkqnximage cannot use a TEMP or TMP folder whose path has a space or a non-ASCII letter: its mkifs step stops
+# with "Failed to create ifs boot image" (seen with Japanese letters and with a space). The default TEMP is under
+# the user's folder, so a user name with such letters is enough. Returns $null when TEMP, TMP and TMPDIR are all
+# plain; else a plain folder to use for all three: the short name of TMP or TEMP, or out\tmp in the repository
+# (made here); "" when there is none.
+function Get-HgPlainTemp([string]$repo) {
+    if (@(@($env:TEMP, $env:TMP, $env:TMPDIR) | Where-Object { $_ -and (Test-HgOddPath $_) }).Count -eq 0) { return $null }
+    foreach ($t in @($env:TMP, $env:TEMP)) {
+        if ($t -and (Test-Path -LiteralPath $t -PathType Container)) { $s = Get-HgPlainPath $t; if ($s) { return $s } }
+    }
+    $r = $null
+    if ($repo -and (Test-Path -LiteralPath $repo -PathType Container)) { $r = Get-HgPlainPath $repo }
+    if ($r) {
+        $d = Join-Path $r "out\tmp"
+        try { New-Item -ItemType Directory -Force $d -ErrorAction Stop | Out-Null; return $d } catch { }
+    }
+    return ""
+}
+
+# Run a command line in the SDP environment ($sdp: the SDP folder, or "env" where qnxsdp-env.bat already ran)
+# with VirtualBox on PATH, in folder $dir. One .bat: %PATH% must expand after the SDP set it. TEMP, TMP and
+# TMPDIR point to a plain folder when theirs is not (Get-HgPlainTemp; qnxsdp-env.bat sets TMPDIR to %TMP%, so
+# they are set after it). Its output goes to the screen; returns the exit status. Throws when TEMP is not
+# plain and there is no plain folder for it.
+function Invoke-HgInSdp([string]$sdp, [string]$dir, [string]$cmdline, [string]$repo) {
+    $tmp = Get-HgPlainTemp $repo
+    if ($tmp -eq "") {
+        throw "TEMP or TMP ('$(if (Test-HgOddPath $env:TMP) { $env:TMP } else { $env:TEMP })') has a space or a non-ASCII letter, which mkqnximage cannot use, and no plain folder was found for it: in this window, mkdir C:\qnxtmp, then set TEMP=C:\qnxtmp and set TMP=C:\qnxtmp, and run it again"
+    }
+    if ($tmp -and -not $script:HgTempNoted) {
+        $script:HgTempNoted = $true
+        "note: TEMP, TMP or TMPDIR has a space or a non-ASCII letter, which mkqnximage cannot use; using $tmp for all three here" | Out-Host
+    }
+    $bat = Join-Path $HgHome "run-in-sdp.bat"
+    New-Item -ItemType Directory -Force $HgHome | Out-Null
+    # The folders go in through environment variables: cmd.exe reads a .bat file in the console code page,
+    # so a path with Japanese or accented letters written into the file would arrive garbled.
+    $env:HG_SDP = $sdp; $env:HG_DIR = $dir; $env:HG_VBOXDIR = Split-Path $HgVBox; $env:HG_TMP = $tmp
+    $lines = @("@echo off")
+    if ($sdp -ne "env") { $lines += "call `"%HG_SDP%\qnxsdp-env.bat`" >nul", "@echo off" }   # the SDP script turns echo on
+    if ($tmp) { $lines += "set `"TEMP=%HG_TMP%`"", "set `"TMP=%HG_TMP%`"", "set `"TMPDIR=%HG_TMP%`"" }
+    $lines += "set `"PATH=%HG_VBOXDIR%;%PATH%`"", "cd /d `"%HG_DIR%`"", $cmdline
+    [IO.File]::WriteAllLines($bat, $lines)
+    & cmd /c "`"$bat`"" | Out-Host
+    return $LASTEXITCODE
+}
+
 function Get-HgVmState([string]$vm = $HgVm) {
     $ErrorActionPreference = "Continue"     # (callers with "Stop" would turn the "no such VM" message into an error)
     $info = @(& $HgVBox showvminfo $vm --machinereadable 2>$null)
@@ -98,6 +157,10 @@ function Get-HgSshOpts {
            "-o", "UserKnownHostsFile=$HgState\known_hosts",
            # Windows OpenSSH 9.5 with the QNX 8.0 sshd: the default cipher/MAC pair fails ("Corrupted MAC")
            "-c", "aes128-ctr", "-o", "MACs=hmac-sha2-256")
+    # errors only: no "Warning: Permanently added ... to the list of known hosts" on the first login, but a
+    # changed host key still stops ssh with its warning (tests\check_ssh_quiet.ps1). ssh keeps the first value
+    # of an option, so leave it out when HOUSEGUEST_SSH_OPTS sets its own LogLevel.
+    if ("$env:HOUSEGUEST_SSH_OPTS" -notmatch 'LogLevel') { $a += @("-o", "LogLevel=ERROR") }
     if ($env:HOUSEGUEST_SSH_OPTS) { $a += ($env:HOUSEGUEST_SSH_OPTS -split ' ' | Where-Object { $_ }) }
     return $a
 }

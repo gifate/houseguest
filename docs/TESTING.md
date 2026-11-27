@@ -26,7 +26,7 @@ before they touch anything: they never start a VM. At the end `houseguest test` 
 Each script writes two logs to `tests\results\`: `<date>-rw.log` and `<date>-break.log` with the PASS and
 FAIL lines only, and `.info.log` files that also have INFO lines (times, counts, byte numbers). The head
 of each log names the commit, the VirtualBox version, the VM's memory, the QNX release and the SHA-256
-of the `houseguestd` that was built.
+(all 64 hex digits) of `out\houseguestd`, the `houseguestd` that was built.
 
 - `run_rw.ps1`: SHA-256 both ways for 0 bytes to 64 MB and every size from 0 to 4097 bytes, single
   reads and writes around the 512 KB transfer size, offsets past 4 GB, a 4 GB `read()`, append,
@@ -44,12 +44,15 @@ of the `houseguestd` that was built.
   the `houseguestd` that was just built. It also checks that `setup` and `test` stop and ask for
   `--yes` when nobody can answer their question, that `run` says so when it runs outside every
   shared folder, that `down` turns the VM off and says so, that `houseguest help` shows the
-  settings file in use and the same environment variables as [SETUP.md](SETUP.md), and that
-  `houseguest doctor` in a window without `qnxsdp-env.bat` finds the SDP folder `setup` saved.
+  settings file in use and the same environment variables as [SETUP.md](SETUP.md), that
+  `houseguest doctor` in a window without `qnxsdp-env.bat` finds the SDP folder `setup` saved, that
+  `setup` gives the SDP's tools a plain TEMP and TMP when the user's have a space or Japanese letters
+  (`mkqnximage` cannot use them), and that the first ssh login prints no known-hosts warning while a
+  changed host key still stops ssh.
 
 Each script also proved that it can fail. The checks added after a review were run against the code
 before the fix they guard, and the interrupt counters were checked with a build that never wakes on
 interrupts. The small `tests\check_*.ps1` scripts repeat single checks so they can be broken on purpose
 quickly; `check_test_vm.ps1` checks that the scripts above use the user's VM and stop otherwise (it uses
-VM names that do not exist, so it starts nothing). `check_help.ps1` and `check_sdp.ps1` need no VM and
-no SDP.
+VM names that do not exist, so it starts nothing). `check_help.ps1`, `check_sdp.ps1` and
+`check_temp.ps1` need no VM and no SDP; `check_ssh_quiet.ps1` needs the VM up.
