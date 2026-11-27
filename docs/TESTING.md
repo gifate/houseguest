@@ -46,12 +46,14 @@ of each log names the commit, the VirtualBox version, the VM's memory, the QNX r
   folder (a `-R` added to the `houseguestd` line stays), that `status` and `status --json` say when
   run is off (`houseguestd -R`), that `run` says so when it runs outside every shared folder, that
   `down` turns the VM off and says so, that `run`, `sh` and `restart` on the VM that is off say only
-  that it is not running and exit with 3, that `houseguest help` shows the settings file in use and
-  the same environment variables as [SETUP.md](SETUP.md), that `houseguest doctor` in a window
-  without `qnxsdp-env.bat` finds the SDP folder `setup` saved, that `setup` gives the SDP's tools a
-  plain TEMP and TMP when the user's have a space, Japanese letters or an accented letter such as é
-  (`mkqnximage` cannot use a space or Japanese letters there), that `test` does the same for its
-  scripts (on a Japanese PC, `Add-Type` cannot compile in a TEMP with é), and that the first
+  that it is not running and exit with 3, and that `houseguest help` shows the settings file in use and
+  the same environment variables as [SETUP.md](SETUP.md). It checks that `houseguest doctor` in a
+  window without `qnxsdp-env.bat` finds the SDP folder and the key that `setup` saved. It checks that
+  `setup` gives the SDP's tools a plain TEMP and TMP when the user's have a space, Japanese letters or
+  an accented letter such as é (`mkqnximage` cannot use a space or Japanese letters there), and that
+  `test` does the same for its scripts (on a Japanese PC, `Add-Type` cannot compile in a TEMP with é).
+  Both use the VM folder when neither TEMP nor the Houseguest folder has a plain path. `setup` runs
+  `mkqnximage` in the short name of a VM folder with a space. Last, it checks that the first
   `houseguest sh` prints no known-hosts warning while a changed host key still stops ssh, also when
   the settings folder has a space or an accented letter in its path (as under a user name like
   "First Last").

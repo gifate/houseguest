@@ -55,8 +55,10 @@ and non-ASCII letters out of the arguments.
 
 This makes the VM `hgvm` (default settings: 1 GB of RAM, 2 CPUs, the host-only network with DHCP) and
 starts it without a window. `mkqnximage`
-prints nothing while it works and then gives the prompt back; the second `VBoxManage list vms` shows
-`"hgvm"` when the VM is there.
+first prints `Options changed` and is then quiet for a while. Then it prints
+about 25 lines (`Generating ...`, `Building disk . . .`), ends with `For full list of options, run
+"mkqnximage --options"` and gives the prompt back. The second `VBoxManage list vms` shows `"hgvm"` when the
+VM is there.
 
 Now go back to step 3 of the Quick start and stay in this Command Prompt. A `set` line lasts only for its
 window. `houseguest setup` saves the VM name, the key from `HOUSEGUEST_KEY` and the SDP folder in the

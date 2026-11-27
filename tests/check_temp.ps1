@@ -4,14 +4,15 @@
 # letter; the default TEMP is under the user's folder. houseguest setup then points TEMP, TMP and TMPDIR of the
 # build and of mkqnximage to a plain folder: the short name of TEMP if that is plain, else out\tmp in the
 # Houseguest folder, else local\houseguest\tmp in the VM image folder; houseguest test does the same for its
-# scripts. Every line runs houseguest setup <VM folder> --yes or houseguest test --yes itself, through the
+# scripts (lines 2c and 5b reach its second and its last place). setup runs mkqnximage in the short name of a
+# VM folder with a space (4b). Every line runs houseguest setup <VM folder> --yes or houseguest test --yes itself, through the
 # stand-ins of tests\standin.ps1: host\houseguest.ps1 and host\common.ps1 of this clone in a stand-in
 # repository with a build.cmd that builds nothing, a stand-in SDP (its qnxsdp-env.bat sets TMPDIR to %TMP%, as
 # the real one does) and mkqnximage, and a VM name that VirtualBox does not have. The stand-ins print what TEMP,
 # TMP and TMPDIR they got. They are made in one folder with a plain path (tests\work\temp-check in this clone,
 # else the same under the short name of tests\work, else houseguest-temp-check in TEMP or TMP (or under their
 # short name), else local\houseguest\temp-check in the VM folder: -Image, or the one in the settings).
-# Prints eight PASS or FAIL lines, or one FAIL line when there is no such folder or no VirtualBox; exit status 0
+# Prints ten PASS or FAIL lines, or one FAIL line when there is no such folder or no VirtualBox; exit status 0
 # only if all passed. run_break.ps1 runs this script too (with -Image from the user's settings), so its lines
 # count there.
 # SPDX-License-Identifier: MIT
@@ -67,6 +68,36 @@ function Get-Want([string]$t, [string]$repoDir, [string]$vmDir) {
     return ""
 }
 function Invoke-Setup([string]$repoDir, [string]$vmDir, [hashtable]$set) { return (Invoke-HgStandIn $repoDir @("setup", $vmDir, "--yes") $set) }
+# Whether Add-Type compiles in a powershell.exe whose TEMP and TMP are $dir: "HGT compiled 1", else the error
+function Test-AddTypeIn([string]$dir) {
+    if (-not $dir -or -not (Test-Path -LiteralPath $dir -PathType Container)) { return "(no folder '$dir')" }
+    $child = @'
+$ProgressPreference = 'SilentlyContinue'
+try { Add-Type -TypeDefinition 'public static class HgTempProbe { public static int One() { return 1; } }' -ErrorAction Stop; "HGT compiled $([HgTempProbe]::One())" }
+catch { "error: $(($_.Exception.Message -replace '\s+', ' ').Trim())" }
+'@
+    $psi = New-Object Diagnostics.ProcessStartInfo
+    $psi.FileName = "powershell.exe"
+    $psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -EncodedCommand " + [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($child))
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = [Text.Encoding]::UTF8
+    $psi.EnvironmentVariables.Remove("TMPDIR")
+    $psi.EnvironmentVariables["TEMP"] = $dir
+    $psi.EnvironmentVariables["TMP"] = $dir
+    $p = [Diagnostics.Process]::Start($psi)
+    $o = $p.StandardOutput.ReadToEndAsync(); $null = $p.StandardError.ReadToEndAsync()
+    $p.WaitForExit()
+    return ((($o.Result -replace "`r", "") -split "`n" | Where-Object { $_ -ne "" }) -join ' | ')
+}
+# houseguest test --yes in the stand-in repository $repoDir: test stops with 3 for the VM that does not exist,
+# after its note; whether that note names $want, and that stop
+function Test-TestNoted($r, [string]$want) {
+    $noted = $want -and @($r.Out | Where-Object { $_ -match ('^note: TEMP, TMP or TMPDIR has .* using ' + [regex]::Escape($want) + ' for all three here$') }).Count -eq 1
+    $stopped = $r.Err -contains "houseguest: the VM '$HgNoVm' is not running (houseguest up)"
+    return ($r.Rc -eq 3 -and $noted -and $stopped)
+}
 # setup ended well, and the build and mkqnximage (run with --build=s) both saw $want as TEMP, TMP and TMPDIR
 function Test-SetupSaw($r, [string]$want) {
     if ($r.Rc -ne 0 -or -not $want -or $r.Seen["mkqnximage args"] -ne "--build=s") { return $false }
@@ -105,31 +136,8 @@ if ((Test-SetupSaw $r $want) -and $r.Notes -eq 1 -and (Test-Path -LiteralPath $w
 #     stops with 3 after its note; Add-Type then compiles in the folder the note names
 $want = Get-Want $acTemp $repo $vm
 $r = Invoke-HgStandIn $repo @("test", "--yes") @{ TEMP = $acTemp; TMP = $acTemp; HOUSEGUEST_HOME = $home0 }
-$noted = @($r.Out | Where-Object { $_ -match ('^note: TEMP, TMP or TMPDIR has .* using ' + [regex]::Escape($want) + ' for all three here$') }).Count -eq 1
-$stopped = $r.Err -contains "houseguest: the VM '$HgNoVm' is not running (houseguest up)"
-$compiled = ""
-if ($want -and (Test-Path -LiteralPath $want -PathType Container)) {
-    $child = @'
-$ProgressPreference = 'SilentlyContinue'
-try { Add-Type -TypeDefinition 'public static class HgTempProbe { public static int One() { return 1; } }' -ErrorAction Stop; "HGT compiled $([HgTempProbe]::One())" }
-catch { "error: $(($_.Exception.Message -replace '\s+', ' ').Trim())" }
-'@
-    $psi = New-Object Diagnostics.ProcessStartInfo
-    $psi.FileName = "powershell.exe"
-    $psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -EncodedCommand " + [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($child))
-    $psi.UseShellExecute = $false
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
-    $psi.StandardOutputEncoding = [Text.Encoding]::UTF8
-    $psi.EnvironmentVariables.Remove("TMPDIR")
-    $psi.EnvironmentVariables["TEMP"] = $want
-    $psi.EnvironmentVariables["TMP"] = $want
-    $p = [Diagnostics.Process]::Start($psi)
-    $o = $p.StandardOutput.ReadToEndAsync(); $null = $p.StandardError.ReadToEndAsync()
-    $p.WaitForExit()
-    $compiled = (($o.Result -replace "`r", "") -split "`n" | Where-Object { $_ -ne "" }) -join ' | '
-}
-if ($r.Rc -eq 3 -and $noted -and $stopped -and $compiled -eq "HGT compiled 1") { "PASS houseguest test gives its scripts a plain TEMP, TMP and TMPDIR when TEMP has an accented letter (its note comes before it looks for the VM), and Add-Type compiles there" }
+$compiled = Test-AddTypeIn $want
+if ((Test-TestNoted $r $want) -and $compiled -eq "HGT compiled 1") { "PASS houseguest test gives its scripts a plain TEMP, TMP and TMPDIR when TEMP has an accented letter (its note comes before it looks for the VM), and Add-Type compiles there" }
 else { "FAIL houseguest test with an accented TEMP: wanted the note with $want, exit 3 for the missing VM and Add-Type to compile there, got $($r.Text) / Add-Type: $compiled"; $fails++ }
 
 # 3. In a window where qnxsdp-env.bat ran before TEMP and TMP were made plain, TMPDIR still holds the old TEMP:
@@ -148,6 +156,23 @@ $r = Invoke-Setup $repo4 $vm @{ TEMP = $plain; TMP = $plain; QNX_SDP = $sdp; HOU
 if ((Test-SetupSaw $r $plain) -and $r.Notes -eq 0 -and -not (Test-Path -LiteralPath (Join-Path $repo4 "out\tmp"))) { "PASS houseguest setup leaves a plain TEMP as it is, with no note" }
 else { "FAIL setup with a plain TEMP: wanted $plain for the build and mkqnximage and no note, got $($r.Text)"; $fails++ }
 
+# 4b. A VM folder with a space in its path (as under a user name like "First Last"): setup runs mkqnximage in
+#     the folder's short name, which has no space (mkqnximage was not tried in a folder with a space), and
+#     saves the folder itself in the settings
+$vmSp = Join-Path $base "vm space"
+New-HgStandInVm $vmSp
+$spShort = Get-PlainForm $vmSp
+$home4 = Join-Path $base "home4"
+if (-not $spShort) { "FAIL check_temp needs a folder with a space that has a plain short name, and Windows made none for $vmSp"; $fails++ }
+else {
+    $r = Invoke-Setup $repo $vmSp @{ TEMP = $plain; TMP = $plain; QNX_SDP = $sdp; HOUSEGUEST_HOME = $home4 }
+    $saved = $null
+    try { $saved = [IO.File]::ReadAllText((Join-Path $home4 "settings.json"), [Text.Encoding]::UTF8) | ConvertFrom-Json } catch { $saved = $null }
+    if ((Test-SetupSaw $r $plain) -and $r.Seen["mkqnximage CD"] -eq $spShort -and $saved -and "$($saved.image)" -eq $vmSp) {
+        "PASS houseguest setup runs mkqnximage in the short name of a VM folder with a space, and saves the folder itself"
+    } else { "FAIL setup with a VM folder with a space: wanted mkqnximage to run in $spShort and $vmSp in the settings, got $($r.Text) / saved image '$(if ($saved) { $saved.image })'"; $fails++ }
+}
+
 # 5. Neither TEMP nor the Houseguest folder can be used (as when both are under a Japanese user name), but the
 #    VM folder has a plain path: local\houseguest\tmp there. The stand-in Houseguest folder is in the folder with
 #    the accented letter, for which Windows makes no short name (its name is short enough)
@@ -160,12 +185,27 @@ New-HgStandInVm $vm6
 $odd = @(@($repo5, $vm6) | Where-Object { Get-PlainForm $_ })
 if ($odd.Count -gt 0) {
     "FAIL check_temp needs folders without a plain path or short name, but Windows made a plain short name for $($odd -join ', ')"; $fails++
+    "FAIL (the same) houseguest test with the VM folder as the last place"; $fails++
     "FAIL (the same) no plain folder at all"; $fails++
 } else {
     $want = Join-Path $img5 "local\houseguest\tmp"
     $r = Invoke-Setup $repo5 $img5 @{ TEMP = $missing; TMP = $missing; QNX_SDP = $sdp; HOUSEGUEST_HOME = $home0 }
     if ((Test-SetupSaw $r $want) -and $r.Notes -eq 1 -and (Test-Path -LiteralPath $want -PathType Container)) { "PASS when neither TEMP nor the Houseguest folder has a plain path, houseguest setup uses local\houseguest\tmp in the VM folder" }
     else { "FAIL VM folder as the last place: wanted $want for the build and mkqnximage, got $($r.Text)"; $fails++ }
+
+    # 5b. houseguest test does the same for its scripts: TEMP with the accented letter (no short name), this
+    #     Houseguest folder and the VM folder that the settings name (as setup saved it; one that setup did not
+    #     use, so that the folder can only come from test)
+    $img5b = Join-Path $base "image-test"
+    $home5b = Join-Path $base "home5b"
+    New-HgStandInVm $img5b
+    New-Item -ItemType Directory -Force $home5b | Out-Null
+    [IO.File]::WriteAllText((Join-Path $home5b "settings.json"), ([pscustomobject]@{ image = $img5b } | ConvertTo-Json), (New-Object Text.UTF8Encoding($false)))
+    $want = Join-Path $img5b "local\houseguest\tmp"
+    $r = Invoke-HgStandIn $repo5 @("test", "--yes") @{ TEMP = $acTemp; TMP = $acTemp; HOUSEGUEST_HOME = $home5b }
+    $compiled = Test-AddTypeIn $want
+    if ((Test-TestNoted $r $want) -and $compiled -eq "HGT compiled 1") { "PASS when neither TEMP nor the Houseguest folder has a plain path, houseguest test gives its scripts local\houseguest\tmp in the VM folder of the settings, and Add-Type compiles there" }
+    else { "FAIL houseguest test with the VM folder as the last place: wanted the note with $want and exit 3 for the missing VM, got $($r.Text) / Add-Type: $compiled"; $fails++ }
 
     # 6. No plain folder at all (TEMP is missing; the Houseguest folder and the VM folder have no plain path):
     #    setup stops before it builds anything, says how, and leaves the VM folder as it was

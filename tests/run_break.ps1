@@ -19,7 +19,7 @@ $userImage = "$($HgSettings.image)"        # (check_temp.ps1 and check_sdp.ps1 m
 if (-not $Vm) { $Vm = $userVm }
 Use-HgTestHome (Join-Path $PSScriptRoot "work\home") $Vm
 $t = $Work
-$Expected = 80
+$Expected = 82
 $log = New-Object System.Collections.Generic.List[string]
 . (Join-Path $PSScriptRoot "lib.ps1")      # (common.ps1 again, now with the test's settings and the same VM)
 $why = Get-HgTestVmProblem $userVm
@@ -176,12 +176,13 @@ try {
     # help: the settings file in use and the same environment variables as docs\SETUP.md (2 lines)
     $ErrorActionPreference = "Continue"
     foreach ($l in @(& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "check_help.ps1"))) { Add-Result "$l" }
-    # the SDP in a window without qnxsdp-env.bat: the folder setup saves, and doctor there (3 lines; setup runs
-    # with stand-ins, tests\standin.ps1)
+    # the SDP and the key in a window without qnxsdp-env.bat: what setup saves, and doctor there (3 lines; setup
+    # runs with stand-ins, tests\standin.ps1)
     $imageArg = @(); if ($userImage) { $imageArg = @("-Image", $userImage) }   # (5.1 drops an empty argument)
     foreach ($l in @(& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "check_sdp.ps1") @imageArg)) { Add-Result "$l" }
     # TEMP and TMP with a space or a non-ASCII letter, which mkqnximage (and Add-Type in these scripts) cannot
-    # use: setup and test make them plain (8 lines; houseguest setup and test with stand-ins)
+    # use: setup and test make them plain, and setup runs mkqnximage in a plain VM folder name (10 lines;
+    # houseguest setup and test with stand-ins)
     foreach ($l in @(& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "check_temp.ps1") @imageArg)) { Add-Result "$l" }
     # houseguest sh says nothing on a first login and still stops on a changed host key, also with its settings
     # folder (known_hosts) in a folder with a space or an accented letter (5 lines)

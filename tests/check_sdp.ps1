@@ -1,7 +1,7 @@
 # Quick check (VirtualBox installed; no VM, no SDP, no key): the QNX SDP in a window where qnxsdp-env.bat did
 # not run. houseguest setup saves the SDP folder it built with; where qnxsdp-env.bat ran, that folder comes from
-# QNX_TARGET (<SDP>/target/qnx). houseguest doctor in a later window finds the folder in the settings and says
-# how to get qcc; with no folder saved it still says FIX. setup runs through the stand-ins of
+# QNX_TARGET (<SDP>/target/qnx). It also saves the key from HOUSEGUEST_KEY. houseguest doctor in a later window
+# finds both in the settings and says how to get qcc; with no folder saved it still says FIX. setup runs through the stand-ins of
 # tests\standin.ps1 (host\houseguest.ps1 and host\common.ps1 of this clone next to a build.cmd that builds
 # nothing, a stand-in SDP folder and mkqnximage, and a VM name that VirtualBox does not have), in one folder
 # with a plain path (as in check_temp.ps1: tests\work\sdp-check, else TEMP, TMP or the VM folder). doctor is
@@ -65,19 +65,27 @@ function Get-SavedSdp {
 $hg = Join-Path $root "host\houseguest.ps1"
 
 # 1. houseguest setup where qnxsdp-env.bat ran (it writes / in QNX_TARGET, and setup then does not call it
-#    again) saves the SDP folder in the settings
+#    again) saves the SDP folder in the settings, and the key from HOUSEGUEST_KEY (a set line lasts only for
+#    its window; the key is a stand-in file)
+$key = Join-Path $base "key\hg_key"
+New-Item -ItemType Directory -Force (Split-Path $key) | Out-Null
+[IO.File]::WriteAllText($key, "stand-in key (tests\check_sdp.ps1)`n")
 $fwd = ($sdp -replace '\\', '/')
-$r = Invoke-HgStandIn $repo @("setup", $vm, "--yes") @{ QNX_TARGET = "$fwd/target/qnx"; QNX_HOST = "$fwd/host/win64/x86_64"; PATH = "$(Join-Path $sdp 'bin');$plainPath"; HOUSEGUEST_HOME = $cfg }
+$r = Invoke-HgStandIn $repo @("setup", $vm, "--yes") @{ QNX_TARGET = "$fwd/target/qnx"; QNX_HOST = "$fwd/host/win64/x86_64"; PATH = "$(Join-Path $sdp 'bin');$plainPath"; HOUSEGUEST_HOME = $cfg; HOUSEGUEST_KEY = $key }
 $saved = Get-SavedSdp
-if ($r.Rc -eq 0 -and $saved -eq $sdp) { "PASS houseguest setup in a window where qnxsdp-env.bat ran saves the SDP folder (from QNX_TARGET) in the settings" }
-else { "FAIL setup did not save the SDP folder from QNX_TARGET: wanted $sdp, saved '$saved', setup $($r.Text)"; $fails++ }
+$savedKey = ""
+try { $savedKey = "$(([IO.File]::ReadAllText((Join-Path $cfg 'settings.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json).key)" } catch { $savedKey = "(no settings)" }
+if ($r.Rc -eq 0 -and $saved -eq $sdp -and $savedKey -eq $key) { "PASS houseguest setup in a window where qnxsdp-env.bat ran saves the SDP folder (from QNX_TARGET) and the key from HOUSEGUEST_KEY in the settings" }
+else { "FAIL setup did not save the SDP folder from QNX_TARGET and the key: wanted $sdp and $key, saved '$saved' and '$savedKey', setup $($r.Text)"; $fails++ }
 
-# 2. A new window with the settings that setup wrote: doctor says ok for the SDP and how to get qcc in this window
+# 2. A new window with the settings that setup wrote (no HOUSEGUEST_KEY): doctor says ok for the SDP and the key,
+#    and how to get qcc in this window
 $r = Invoke-NewWindow "-File `"$hg`" doctor"
 $ok = $r.Out -contains "ok    QNX SDP 8.0 ($sdp)"
+$okKey = $r.Out -contains "ok    ssh key $key"
 $note = @($r.Out | Where-Object { $_ -like "note  qcc is not on this window's PATH: run `"$sdp\qnxsdp-env.bat`"*" }).Count -eq 1
-if ($ok -and $note -and -not ($r.Text -match 'FIX   QNX SDP')) { "PASS houseguest doctor in a new window finds the SDP folder that setup saved and says how to get qcc there" }
-else { "FAIL doctor in a new window with the SDP folder saved by setup ('$saved'): ok=$ok note=$note $($r.Text)"; $fails++ }
+if ($ok -and $okKey -and $note -and -not ($r.Text -match 'FIX   QNX SDP')) { "PASS houseguest doctor in a new window finds the SDP folder and the key that setup saved and says how to get qcc there" }
+else { "FAIL doctor in a new window with the SDP folder and key saved by setup ('$saved', '$savedKey'): ok=$ok key=$okKey note=$note $($r.Text)"; $fails++ }
 
 # 3. The same window with no folder saved: doctor still names the problem
 [IO.File]::WriteAllText((Join-Path $cfg "settings.json"), (@{ sdp = $null } | ConvertTo-Json), (New-Object Text.UTF8Encoding($false)))
