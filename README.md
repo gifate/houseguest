@@ -33,7 +33,7 @@ Type all three steps in one window, in order. The commands are for a Command Pro
 `cmd`: in PowerShell (what Windows Terminal opens by default) it turns the window into a Command Prompt; in
 a Command Prompt it starts another one, which does no harm. The second line sets up the QNX SDP for
 `mkqnximage` and `qcc`; change the folder if QNX Software Center put the SDP 8.0 somewhere else. It
-prints each line it runs, about 30 lines with your whole PATH; that is normal.
+prints each command it runs, your whole PATH among them; that is normal.
 
 1. Set up the window, get Houseguest and put its command on the PATH:
 
