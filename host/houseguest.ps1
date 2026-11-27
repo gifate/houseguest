@@ -235,13 +235,12 @@ function Invoke-InSdp([string]$dir, [string]$cmdline) {
     if (-not $sdp) { Stop-Houseguest "QNX SDP 8.0 not found: run qnxsdp-env.bat first or set QNX_SDP to the SDP folder" }
     $bat = Join-Path $HgHome "run-in-sdp.bat"
     New-Item -ItemType Directory -Force $HgHome | Out-Null
+    # The folders go in through environment variables: cmd.exe reads a .bat file in the console code page,
+    # so a path with Japanese or accented letters written into the file would arrive garbled.
+    $env:HG_SDP = $sdp; $env:HG_DIR = $dir; $env:HG_VBOXDIR = Split-Path $vb
     $lines = @("@echo off")
-    if ($sdp -ne "env") {
-        $plain = Get-PlainPath $sdp
-        if (-not $plain) { Stop-Houseguest "the SDP folder '$sdp' has a space or a non-ASCII character and no short name; install the SDP to a plain path" }
-        $lines += "call `"$plain\qnxsdp-env.bat`" >nul", "@echo off"   # the SDP script turns echo on
-    }
-    $lines += "set `"PATH=$(Split-Path $vb);%PATH%`"", "cd /d `"$dir`"", $cmdline
+    if ($sdp -ne "env") { $lines += "call `"%HG_SDP%\qnxsdp-env.bat`" >nul", "@echo off" }   # the SDP script turns echo on
+    $lines += "set `"PATH=%HG_VBOXDIR%;%PATH%`"", "cd /d `"%HG_DIR%`"", $cmdline
     [IO.File]::WriteAllLines($bat, $lines)
     & cmd /c "`"$bat`"" | Out-Host
     return $LASTEXITCODE
@@ -284,12 +283,9 @@ switch ($cmd) {
         if (-not (Test-Path -LiteralPath $optFile)) { Stop-Houseguest "$dir has no local\options (make the VM with mkqnximage --type=vbox first)" }
         # mkqnximage names the VirtualBox VM after the image's host name
         foreach ($l in [IO.File]::ReadAllLines($optFile)) { if ($l -match "^OPT_HOSTNAME='(.+)'$") { if (-not $env:HOUSEGUEST_VM) { $Vm = $Matches[1]; $HgVm = $Vm } } }
-        $plainRepo = Get-PlainPath $repo; $plainDir = Get-PlainPath $dir
-        foreach ($p in @(@($repo, $plainRepo), @($dir, $plainDir))) {
-            if (-not $p[1]) { Stop-Houseguest "'$($p[0])' has a space or a non-ASCII character and Windows keeps no short name for it; qcc and mkqnximage fail on such paths. Move it to a plain path like C:\qnx\houseguest" }
-        }
-        Write-Output "building houseguestd$(if ($plainRepo -ne $repo) { " (in $plainRepo, the short name of $repo)" })"
-        $rc = Invoke-InSdp $plainRepo "call `"$plainRepo\build.cmd`""
+        $plainDir = Get-PlainPath $dir      # mkqnximage is not tested with spaces or non-ASCII letters in its folder
+        Write-Output "building houseguestd"
+        $rc = Invoke-InSdp $repo "call `"%HG_DIR%\build.cmd`""
         if ($rc -ne 0) { Stop-Houseguest "build failed (exit $rc)" }
         Install-Image $dir
         if (-not $yes) {
@@ -298,8 +294,8 @@ switch ($cmd) {
             if ($ans -notmatch '^[yY]') { Stop-Houseguest "stopped; nothing rebuilt (houseguestd is in $dir\local)" 0 }
         }
         if (Test-Running) { & $vb controlvm $Vm poweroff | Out-Null; Start-Sleep -Seconds 2 }
-        $rc = Invoke-InSdp $plainDir "call mkqnximage --build=s"
-        if ($rc -ne 0) { Stop-Houseguest "mkqnximage failed (exit $rc)" }
+        $rc = Invoke-InSdp $(if ($plainDir) { $plainDir } else { $dir }) "call mkqnximage --build=s"
+        if ($rc -ne 0) { Stop-Houseguest "mkqnximage failed (exit $rc)$(if (-not $plainDir) { "; its folder '$dir' has a space or a non-ASCII letter, which mkqnximage was not tested with: try a plain path like C:\qnxvm" })" }
         $HgSettings.image = $dir
         $HgSettings.vm = $Vm
         Save-HgSettings $HgSettings
@@ -458,8 +454,6 @@ switch ($cmd) {
         }
         $sdp = Find-Sdp
         Show-Check ([bool]$sdp) "QNX SDP 8.0 ($(if ($sdp -eq 'env') { 'environment' } elseif ($sdp) { $sdp } else { 'not found' }))" "run qnxsdp-env.bat, or set QNX_SDP to the SDP folder"
-        if ($sdp -and $sdp -ne "env") { Show-Check ([bool](Get-PlainPath $sdp)) "SDP path usable by cmd.exe (no spaces or non-ASCII letters, or a short name)" "install the SDP to a plain path" }
-        Show-Check ([bool](Get-PlainPath $repo)) "repository path '$repo' usable by qcc (no spaces or non-ASCII letters, or a short name)" "move the repository to a plain path like C:\qnx\houseguest"
         $shf = Join-Path $repo "tests\qnx_rw.sh"
         if (Test-Path $shf) { Show-Check (-not ([IO.File]::ReadAllText($shf).Contains("`r`n"))) "shell scripts have LF line endings" "clone again; the repository's .gitattributes keeps them LF" }
         Show-Check ([bool](Get-Command ssh.exe -ErrorAction SilentlyContinue)) "ssh.exe (Windows OpenSSH client)" "Settings > Apps > Optional features > OpenSSH Client"
