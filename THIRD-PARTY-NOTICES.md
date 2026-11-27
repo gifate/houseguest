@@ -6,6 +6,8 @@ Linux kernel; their notices are reproduced here.
 
 The VMMDev request layouts in `src/vmmdev.h` are written for this project: the request numbers, field
 order and sizes are the guest/host interface itself; names, comments and code are Houseguest's own.
+`docs/PROVENANCE.md` lists every group of interface values, where it was checked and under which
+license that source is.
 
 ## VirtualBox shared folders host interface
 

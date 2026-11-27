@@ -311,6 +311,25 @@ int hg_report_guest_info(hg_dev_t *dev)
 /* ------------------------------------------------------------------ */
 /* HGCM                                                                */
 
+__thread unsigned hg_tl_lost;      /* requests this thread gave up whose memory the host may still write */
+
+/* Ask the host to drop the HGCM request at physical address pa (CANCEL2).
+ * VINF_SUCCESS: the host let go of it and will not write into it any more.
+ * VERR_NOT_FOUND: the host holds no such request (done, or never there). */
+int hg_hgcm_cancel(hg_dev_t *dev, uint64_t pa)
+{
+    uint64_t cpa;
+    int crc;
+    hg_hgcm_cancel2_t *c = hg_slot_get(dev, &cpa);
+
+    req_init(&c->hdr, HG_REQ_HGCM_CANCEL2, sizeof(*c));
+    c->phys_req = (uint32_t)pa;
+    req_kick(dev, cpa);
+    crc = c->hdr.rc;
+    hg_slot_put(dev, c);
+    return crc;
+}
+
 /* Wait for an HGCM request to complete. *lost = 1 means the host may still
  * write into the request later: the caller must not reuse its slot.
  * timeout_ms 0: a long wait by design (a notification): no time limit, and it
@@ -368,14 +387,7 @@ static int hgcm_wait(hg_dev_t *dev, volatile hg_hgcm_hdr_t *h, uint64_t pa, int 
          * of the request (it does not mark the original one). VERR_NOT_FOUND:
          * it was completing at that moment, so wait a little for DONE.
          * Anything else: the host may still write into the request later. */
-        uint64_t cpa;
-        int crc;
-        hg_hgcm_cancel2_t *c = hg_slot_get(dev, &cpa);
-        req_init(&c->hdr, HG_REQ_HGCM_CANCEL2, sizeof(*c));
-        c->phys_req = (uint32_t)pa;
-        req_kick(dev, cpa);
-        crc = c->hdr.rc;
-        hg_slot_put(dev, c);
+        int crc = hg_hgcm_cancel(dev, pa);
         dev->timeouts++;
         dev->last_cancel_rc = crc;
         if (crc >= 0)
@@ -392,6 +404,7 @@ static int hgcm_wait(hg_dev_t *dev, volatile hg_hgcm_hdr_t *h, uint64_t pa, int 
         }
         *lost = 1;
         dev->lost_slots++;
+        hg_tl_lost++;
         return HG_VERR_TIMEOUT;
     }
     return h->hdr.rc;
@@ -440,11 +453,31 @@ int hg_hgcm_call(hg_dev_t *dev, uint32_t client_id, uint32_t fn,
     return hg_hgcm_call_to(dev, client_id, fn, p, n, result, dev->timeout_ms);
 }
 
+static int hgcm_call(hg_dev_t *dev, uint8_t *base, uint64_t pa, int own, uint32_t client_id, uint32_t fn,
+                     hg_parm_t *p, unsigned n, int32_t *result, unsigned timeout_ms);
+
 int hg_hgcm_call_to(hg_dev_t *dev, uint32_t client_id, uint32_t fn,
                     hg_parm_t *p, unsigned n, int32_t *result, unsigned timeout_ms)
 {
     uint64_t pa;
     uint8_t *base = hg_slot_get(dev, &pa);
+    return hgcm_call(dev, base, pa, 0, client_id, fn, p, n, result, timeout_ms);
+}
+
+/* The same with a request buffer the caller owns (below 4 GB, HG_SLOT_SIZE bytes): a long wait
+ * keeps one fixed physical address, which a later worker can cancel if this one is killed. */
+int hg_hgcm_call_buf(hg_dev_t *dev, hg_dma_t *req, uint32_t client_id, uint32_t fn,
+                     hg_parm_t *p, unsigned n, int32_t *result, unsigned timeout_ms)
+{
+    if (req->len < HG_SLOT_SIZE || req->pa + req->len > 0x100000000ull)
+        return HG_VERR_INVALID_PARAMETER;
+    memset(req->va, 0, HG_SLOT_SIZE);
+    return hgcm_call(dev, req->va, req->pa, 1, client_id, fn, p, n, result, timeout_ms);
+}
+
+static int hgcm_call(hg_dev_t *dev, uint8_t *base, uint64_t pa, int own, uint32_t client_id, uint32_t fn,
+                     hg_parm_t *p, unsigned n, int32_t *result, unsigned timeout_ms)
+{
     hg_hgcm_call_t *c = (hg_hgcm_call_t *)base;
     hg_hgcm_parm_t *hp = (hg_hgcm_parm_t *)(base + sizeof(*c));
     size_t off = sizeof(*c) + n * sizeof(hg_hgcm_parm_t);
@@ -476,7 +509,8 @@ int hg_hgcm_call_to(hg_dev_t *dev, uint32_t client_id, uint32_t fn,
             hg_hgcm_pagelist_t *pl = (hg_hgcm_pagelist_t *)(base + off);
 
             if (off + 8 + (size_t)np * 8 > HG_SLOT_SIZE || p[i].off + p[i].size > p[i].buf->len) {
-                hg_slot_put(dev, base);
+                if (!own)
+                    hg_slot_put(dev, base);
                 return HG_VERR_INVALID_PARAMETER;
             }
             pl->flags = p[i].dir;
@@ -491,7 +525,8 @@ int hg_hgcm_call_to(hg_dev_t *dev, uint32_t client_id, uint32_t fn,
             break;
         }
         default:
-            hg_slot_put(dev, base);
+            if (!own)
+                hg_slot_put(dev, base);
             return HG_VERR_INVALID_PARAMETER;
         }
     }
@@ -518,7 +553,7 @@ int hg_hgcm_call_to(hg_dev_t *dev, uint32_t client_id, uint32_t fn,
             }
         }
     }
-    if (!lost)
+    if (!lost && !own)
         hg_slot_put(dev, base);    /* a lost request keeps its slot (and its data buffer is suspect) */
     return rc;
 }

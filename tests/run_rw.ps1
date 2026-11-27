@@ -1,15 +1,17 @@
 # Houseguest read/write tests, host side (Windows PowerShell 5.1).
-# Needs: the VM running, the programs copied to $GuestBin (tools\dev-deploy.ps1 -NoStart) and the
-# settings in host\common.ps1 (HOUSEGUEST_KEY at least). The script starts houseguestd itself the default
+# Needs: the VM running, the programs copied to $GuestBin (tools\dev-deploy.ps1 -NoStart; houseguest test
+# does that first) and the settings in host\common.ps1 (HOUSEGUEST_KEY at least). Exit status 0 only if
+# every check passed. The script stops the image's houseguestd and starts the copied one the default
 # way (no flags = daemon, no request log) and runs every test on that daemon. It shares two host
 # folders as "hgtest" (read/write) and "hgro" (read-only) while the VM runs.
 # Every result is a PASS or FAIL line. Any other output line, a missing result (the count must be
 # exactly $Expected), a guest command that fails without a FAIL line, or a script error is a FAIL.
-# Writes the full log to tests\last_rw.log
-param([string]$Share = (Join-Path $PSScriptRoot "work\share-test"),
-      [string]$RoShare = (Join-Path $PSScriptRoot "work\share-ro"),
+# Writes tests\results\<date>-rw.log (PASS/FAIL only) and <date>-rw.info.log (with the INFO lines).
+param([string]$Share = "", [string]$RoShare = "",
       [string]$GuestBin = "/data/home/root", [int]$RaceSeconds = 15)
 $ErrorActionPreference = "Stop"
+if (-not $Share) { $Share = Join-Path $PSScriptRoot "work\share-test" }   # ($PSScriptRoot can be empty in a 5.1 param default)
+if (-not $RoShare) { $RoShare = Join-Path $PSScriptRoot "work\share-ro" }
 $root = Split-Path $PSScriptRoot -Parent
 $t = Join-Path $Share "hg-test"
 $HgDir = "/host/hgtest/hg-test"
@@ -71,8 +73,9 @@ public static extern bool DeviceIoControl(Microsoft.Win32.SafeHandles.SafeFileHa
     Invoke-Guest 'slay -f houseguestd > /dev/null 2>&1; sleep 1; true'
     $r = Start-GuestSession "$GuestBin/houseguestd" 15000
     $ready = ($r.Text -split "`r?`n" | Where-Object { $_ -match ' ready ' } | Select-Object -First 1)
-    if ($r.Done -and $ready) { Add-Result "PASS houseguestd without flags gives the shell back in $($r.Seconds) s: $ready" }
-    else { Add-Result ("FAIL houseguestd without flags: ssh returned=$($r.Done) after $($r.Seconds) s, output: " + ($r.Text -replace "`r?`n", ' | ')) }
+    if ($r.Done -and $ready) { Add-Result "PASS houseguestd without flags gives the shell back: $ready" }
+    else { Add-Result ("FAIL houseguestd without flags: ssh returned=$($r.Done), output: " + ($r.Text -replace "`r?`n", ' | ')) }
+    Add-Result "INFO the shell came back after $($r.Seconds) s"
     $st0 = Get-Stats
     if ($st0) { Add-Result "PASS SIGHUP puts fresh stats in /Houseguest/Stats (seq $($st0.seq))" } else { Add-Result "FAIL no fresh /Houseguest/Stats after SIGHUP" }
     Invoke-Guest 'sh /tmp/qnx_rw.sh alive after-SIGHUP'
@@ -122,7 +125,8 @@ public static extern bool DeviceIoControl(Microsoft.Win32.SafeHandles.SafeFileHa
     # --- completions came by interrupt: none missed, the 50 ms fallback timer almost never fired
     $st = Get-Stats
     if ($st -and $st.use_irq -eq 1 -and $st.irq -gt 0 -and $st.waits -ge 1000 -and $st.missed -eq 0 -and ($st.slow * 100) -lt $st.waits) {
-        Add-Result "PASS HGCM completions come by interrupt (waits=$($st.waits) irq=$($st.irq) missed=0 slow=$($st.slow))"
+        Add-Result "PASS HGCM completions come by interrupt (none missed; the fallback timer fired for under 1 % of the waits)"
+        Add-Result "INFO interrupt counters: waits=$($st.waits) irq=$($st.irq) missed=$($st.missed) slow=$($st.slow)"
     } elseif ($st) {
         Add-Result "FAIL interrupt counters: use_irq=$($st.use_irq) waits=$($st.waits) irq=$($st.irq) missed=$($st.missed) slow=$($st.slow)"
     } else { Add-Result "FAIL no stats from houseguestd at the end" }
@@ -135,5 +139,5 @@ public static extern bool DeviceIoControl(Microsoft.Win32.SafeHandles.SafeFileHa
     Add-Result ("FAIL script error: " + $_.Exception.Message + " (line " + $_.InvocationInfo.ScriptLineNumber + ")")
 }
 
-Complete-Log (Join-Path $root ("tests\results\" + (Get-Date -Format 'yyyyMMdd-HHmm') + "-rw.log"))
+exit (Complete-Log (Join-Path $root ("tests\results\" + (Get-Date -Format 'yyyyMMdd-HHmm') + "-rw.log")))
 

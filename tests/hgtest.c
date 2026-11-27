@@ -435,8 +435,9 @@ static int cmd_sigint(const char *file)
     waitpid(pid, &status, 0);
     if (read(res[0], &r, sizeof(r)) != sizeof(r))
         r = -4;
-    CHECK(r > 0 && r < (long long)st.st_size,
-          "SIGINT 20 ms into a %lld-byte read returns early with %lld bytes", (long long)st.st_size, r);
+    /* the byte count says how far the copy got: an INFO line, not part of the result */
+    CHECK(r > 0 && r < (long long)st.st_size, "SIGINT during one big read() returns early with part of the file");
+    printf("INFO sigint: %lld of %lld bytes read\n", r, (long long)st.st_size);
     return 0;
 }
 

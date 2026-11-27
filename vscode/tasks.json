@@ -1,0 +1,34 @@
+// Sample VS Code tasks for a QNX program kept in a folder shared with houseguest.
+// Copy this file to .vscode\tasks.json in your project. It assumes QNX_SDP is set to your SDP folder and
+// houseguest.cmd is on PATH (README, Quick start). "Ctrl+Shift+B" builds the open C file with qcc;
+// "Run on QNX" runs the result in the VM with houseguest run (no copy, no network).
+{
+    "version": "2.0.0",
+    "options": {
+        "shell": { "executable": "cmd.exe", "args": ["/d", "/c"] }
+    },
+    "tasks": [
+        {
+            "label": "Build for QNX (qcc)",
+            "type": "shell",
+            "command": "call \"%QNX_SDP%\\qnxsdp-env.bat\" >nul && qcc -Vgcc_ntox86_64 -g -Wall -o \"${fileBasenameNoExtension}\" \"${fileBasename}\"",
+            "options": { "cwd": "${fileDirname}" },
+            "group": { "kind": "build", "isDefault": true },
+            "problemMatcher": "$gcc"
+        },
+        {
+            "label": "Run on QNX",
+            "type": "shell",
+            "command": "houseguest run ./${fileBasenameNoExtension}",
+            "options": { "cwd": "${fileDirname}" },
+            "dependsOn": "Build for QNX (qcc)",
+            "problemMatcher": []
+        },
+        {
+            "label": "Stop commands on QNX",
+            "type": "shell",
+            "command": "houseguest run --cancel",
+            "problemMatcher": []
+        }
+    ]
+}

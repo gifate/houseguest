@@ -1,7 +1,8 @@
 # Replace a program on Windows with one of the SAME size (a few bytes differ) and run it again on QNX.
 # A = new content a later second, B = the same second, C = an identical time stamp.
 # QNX must run the new program every time (no stale cached copy).
-param([string]$Share = (Join-Path $PSScriptRoot "work\share-test"))
+param([string]$Share = "")
+if (-not $Share) { $Share = Join-Path $PSScriptRoot "work\share-test" }   # ($PSScriptRoot can be empty in a 5.1 param default)
 $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "..\host\common.ps1")
 $root = Split-Path $PSScriptRoot -Parent

@@ -140,10 +140,11 @@ static int cmd_hgcm_timeout(unsigned ms)
     dev.timeout_ms = 30000;
     el = (b.tv_sec - a.tv_sec) * 1000LL + (b.tv_nsec - a.tv_nsec) / 1000000;
     rc2 = gp_get(&g, "/Houseguest/Version", v, sizeof(v), NULL);
-    printf("%s HGCM request given up after %lld ms (%s), cancel %s, slots kept %u, next request %s\n",
+    printf("%s HGCM request given up at its time limit (%s), cancel %s, slots kept %u, next request %s\n",
            (rc == HG_VERR_TIMEOUT && el >= ms && el < ms + 2000 && dev.last_cancel_rc >= 0 &&
             dev.lost_slots == 0 && rc2 >= 0) ? "PASS" : "FAIL",
-           el, hg_rc_str(rc), hg_rc_str(dev.last_cancel_rc), dev.lost_slots, hg_rc_str(rc2));
+           hg_rc_str(rc), hg_rc_str(dev.last_cancel_rc), dev.lost_slots, hg_rc_str(rc2));
+    printf("INFO hgcm-timeout: limit %u ms, given up after %lld ms\n", ms, el);
     gp_close(&g);
     return 0;
 }

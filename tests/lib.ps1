@@ -83,16 +83,49 @@ function Get-Stats {
     return $null
 }
 
+# what was tested: the commit, the versions and the VM (the head of every log)
+function Get-RunHeader {
+    $root = Split-Path $PSScriptRoot -Parent
+    $commit = "unknown"
+    $git = Get-Command git -ErrorAction SilentlyContinue
+    if ($git) {
+        $c = @(& git -C $root rev-parse --short=12 HEAD 2>$null)
+        $dirty = @(& git -C $root status --porcelain --untracked-files=no 2>$null)
+        if ($c.Count -gt 0) { $commit = $c[0] + $(if ($dirty.Count -gt 0) { " with uncommitted changes" } else { "" }) }
+    } elseif (Test-Path (Join-Path $root ".git\HEAD")) {
+        $h = [IO.File]::ReadAllText((Join-Path $root ".git\HEAD")).Trim()
+        if ($h -match '^ref: (.+)$' -and (Test-Path (Join-Path $root ".git\$($Matches[1])"))) { $h = [IO.File]::ReadAllText((Join-Path $root ".git\$($Matches[1])")).Trim() }
+        $commit = $h.Substring(0, [math]::Min(12, $h.Length)) + " (git not on PATH: uncommitted changes not checked)"
+    }
+    $vbv = (@(& $HgVBox --version 2>$null) -join '')
+    $mem = ""; foreach ($l in @(& $HgVBox showvminfo $HgVm --machinereadable 2>$null)) { if ($l -match '^memory=(\d+)$') { $mem = "$($Matches[1]) MB" } }
+    $qnx = (@(Invoke-Qnx 'uname -srm' 2>$null) -join ' ')
+    $outHash = "missing"; $f = Join-Path $root "out\houseguestd"
+    if (Test-Path $f) { $outHash = (Get-FileHash $f -Algorithm SHA256).Hash.Substring(0, 16).ToLower() }
+    return @("# Houseguest test log $(Get-Date -Format 'yyyy-MM-dd HH:mm')",
+             "# commit $commit",
+             "# host Windows $([Environment]::OSVersion.Version), VirtualBox $vbv, VM '$HgVm' with $mem",
+             "# guest $qnx, built with the SDP in $(if ($env:QNX_SDP) { 'QNX_SDP' } else { 'the SDP environment' })",
+             "# out\houseguestd sha256 $outHash")
+}
+
 # Every result is a PASS/FAIL line. Lines that are neither (INFO is allowed), a result count other than
 # $Expected, a failing guest command without a FAIL line or a script error are counted as FAIL.
+# Writes <name>.log (header, PASS/FAIL and SUMMARY: the log to publish, no times or rates) and
+# <name>.info.log (everything, with the INFO lines). Returns the exit status: 0 only if all passed.
 function Complete-Log([string]$file) {
     $odd = @($log | Where-Object { $_ -notmatch '^(PASS|FAIL|INFO) ' })
     $results = @($log | Where-Object { $_ -match '^(PASS|FAIL) ' }).Count
-    foreach ($l in $odd) { Add-Result "FAIL unexpected output: '$l'" }
-    if ($results -ne $Expected) { Add-Result "FAIL expected $Expected results, got $results" }
+    foreach ($l in $odd) { Add-Result "FAIL unexpected output: '$l'" | Out-Host }   # (to the screen: the function returns only the status)
+    if ($results -ne $Expected) { Add-Result "FAIL expected $Expected results, got $results" | Out-Host }
     $pass = @($log | Where-Object { $_ -like 'PASS *' }).Count
     $fail = @($log | Where-Object { $_ -like 'FAIL *' }).Count
-    Add-Result "SUMMARY pass=$pass fail=$fail (expected $Expected)"
+    Add-Result "SUMMARY pass=$pass fail=$fail (expected $Expected)" | Out-Host
+    $head = @()
+    try { $head = @(Get-RunHeader) } catch { $head = @("# header: $($_.Exception.Message)") }
     New-Item -ItemType Directory -Force (Split-Path $file) | Out-Null
-    [IO.File]::WriteAllLines($file, $log)
+    [IO.File]::WriteAllLines($file, [string[]]($head + @($log | Where-Object { $_ -notlike 'INFO *' })))
+    [IO.File]::WriteAllLines(($file -replace '\.log$', '.info.log'), [string[]]($head + @($log)))
+    if ($fail -gt 0) { return 1 }
+    return 0
 }

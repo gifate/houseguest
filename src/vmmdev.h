@@ -254,6 +254,13 @@ int hg_hgcm_call(hg_dev_t *dev, uint32_t client_id, uint32_t fn,
 /* the same with its own time limit; 0 = wait as long as the host takes (notifications) */
 int hg_hgcm_call_to(hg_dev_t *dev, uint32_t client_id, uint32_t fn,
                     hg_parm_t *p, unsigned n, int32_t *result, unsigned timeout_ms);
+/* the same in a request buffer the caller owns (below 4 GB, at least HG_SLOT_SIZE bytes) */
+int hg_hgcm_call_buf(hg_dev_t *dev, hg_dma_t *req, uint32_t client_id, uint32_t fn,
+                     hg_parm_t *p, unsigned n, int32_t *result, unsigned timeout_ms);
+/* ask the host to drop the request at physical address pa (CANCEL2); returns the host's rc */
+int hg_hgcm_cancel(hg_dev_t *dev, uint64_t pa);
+/* per thread: requests given up whose memory the host may still write (their buffers must not be reused) */
+extern __thread unsigned hg_tl_lost;
 
 /* completion by interrupt: start a thread that services the VMMDev IRQ */
 int hg_irq_start(hg_dev_t *dev);

@@ -144,6 +144,7 @@ typedef struct {
     hg_dev_t *dev;
     uint32_t  client;
     hg_dma_t  buf;
+    unsigned  lost_mark;   /* hg_tl_lost when the context was taken (see ctx_put in houseguestd.c) */
 } sf_ctx_t;
 
 int  sf_ctx_init(sf_ctx_t *c, hg_dev_t *dev, uint32_t client);

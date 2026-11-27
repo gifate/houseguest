@@ -75,7 +75,7 @@ exec)
     ;;
 sigint)
     # one 256 MB read(), interrupted with SIGINT while houseguestd is copying
-    # (a 256 MB read takes about 0.2 s here; the signal comes at 20 ms).
+    # (the signal comes 20 ms after the read starts, long before it can end).
     # The host compares houseguestd's "unblocked" count before and after.
     big=$S/h2g/big256.bin
     $B/hgtest sigint $big
@@ -83,10 +83,11 @@ sigint)
     else echo "FAIL houseguestd stopped serving after SIGINT"; fi
     ;;
 alive)
-    # pidin exits 0 even for a process that does not exist: count its lines and use /host once
+    # pidin exits 0 even for a process that does not exist: count its lines (one per process) and use
+    # /host once. Started without flags, houseguestd is two processes: the supervisor and the worker.
     n=$(pidin -p houseguestd -f aN 2>/dev/null | grep -c houseguestd)
-    if [ "${n:-0}" -ge 1 ] && ls /host/hgtest > /dev/null 2>&1; then echo "PASS houseguestd alive ($n threads) and /host answers${2:+ ($2)}"
-    else echo "FAIL houseguestd not running or /host not answering (threads: ${n:-0})${2:+ ($2)}"; fi
+    if [ "${n:-0}" -eq 2 ] && ls /host/hgtest > /dev/null 2>&1; then echo "PASS houseguestd alive (supervisor and worker) and /host answers${2:+ ($2)}"
+    else echo "FAIL houseguestd not running as supervisor and worker, or /host not answering (processes: ${n:-0})${2:+ ($2)}"; fi
     ;;
 *)
     echo "FAIL qnx_rw.sh: unknown step '$1'"

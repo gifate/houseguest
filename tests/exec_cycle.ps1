@@ -1,6 +1,7 @@
 # "Build on Windows, run on QNX" cycle: put a program in the share, run it from /host,
 # replace it on Windows with a different program, run again, delete it on Windows.
-param([string]$Share = (Join-Path $PSScriptRoot "work\share-test"))
+param([string]$Share = "")
+if (-not $Share) { $Share = Join-Path $PSScriptRoot "work\share-test" }   # ($PSScriptRoot can be empty in a 5.1 param default)
 $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "..\host\common.ps1")
 $root = Split-Path $PSScriptRoot -Parent

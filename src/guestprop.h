@@ -21,6 +21,7 @@ typedef struct {
     hg_dev_t *dev;
     uint32_t  client;
     hg_dma_t  buf;     /* 8 KB scratch */
+    hg_dma_t *req;     /* if set, gp_wait() sends its request from here (a fixed address) */
 } gp_ctx_t;
 
 int  gp_open(gp_ctx_t *g, hg_dev_t *dev);
@@ -30,8 +31,11 @@ int  gp_set(gp_ctx_t *g, const char *name, const char *value);   /* value NULL =
 int  gp_set_flags(gp_ctx_t *g, const char *name, const char *value, const char *flags);
 int  gp_get(gp_ctx_t *g, const char *name, char *value, size_t len, uint64_t *ts_ns);
 /* Wait on the host (as long as it takes) until a property matching patterns ("|" separated,
- * * wildcards) changes after *ts_ns; *ts_ns becomes the change's time stamp. Use its own context:
- * the call holds the context's buffer and HGCM client until it returns. */
-int  gp_wait(gp_ctx_t *g, const char *patterns, uint64_t *ts_ns);
+ * * wildcards) changes after *ts_ns; *ts_ns becomes the change's time stamp, name and value get
+ * the changed property (either may be NULL). Passing the last time stamp back gets every change in
+ * order, also those made while no wait was pending. Use its own context: the call holds the
+ * context's buffer and HGCM client until it returns. */
+int  gp_wait(gp_ctx_t *g, const char *patterns, uint64_t *ts_ns, char *name, size_t nlen,
+             char *value, size_t vlen);
 
 #endif

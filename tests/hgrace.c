@@ -118,9 +118,10 @@ int main(int argc, char **argv)
     /* a run that hardly listed anything proves nothing */
     if (lists < 100 || reads < 100)
         io_err++;
-    printf("%s listings under load, %d s: lists=%lu reads=%lu foreign_names=%lu wrong_counts=%lu "
-           "foreign_bytes=%lu io_errors=%lu\n", (bad_name | bad_count | bad_byte | io_err) ? "FAIL" : "PASS",
-           secs, lists, reads, bad_name, bad_count, bad_byte, io_err);
+    /* counts per time are a rate: they go on an INFO line, the result line has only the errors */
+    printf("%s listings under load: foreign_names=%lu wrong_counts=%lu foreign_bytes=%lu io_errors=%lu\n",
+           (bad_name | bad_count | bad_byte | io_err) ? "FAIL" : "PASS", bad_name, bad_count, bad_byte, io_err);
+    printf("INFO listings under load: %d s, lists=%lu reads=%lu\n", secs, lists, reads);
     fflush(stdout);
     return (bad_name | bad_count | bad_byte | io_err) ? 1 : 0;
 }

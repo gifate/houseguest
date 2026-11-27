@@ -11,6 +11,7 @@ int gp_open(gp_ctx_t *g, hg_dev_t *dev)
 
     g->dev = dev;
     g->client = 0;
+    g->req = NULL;
     if (hg_dma_alloc(&g->buf, 8192, 0) != 0)
         return HG_VERR_GENERAL_FAILURE;
     rc = hg_hgcm_connect(dev, "VBoxGuestPropSvc", &g->client);
@@ -81,7 +82,8 @@ int gp_set_flags(gp_ctx_t *g, const char *name, const char *value, const char *f
     rc = hg_hgcm_call(g->dev, g->client, GP_FN_SET_PROP, p, 3, &result);
     return rc < 0 ? rc : result;
 }
-int gp_wait(gp_ctx_t *g, const char *patterns, uint64_t *ts_ns)
+int gp_wait(gp_ctx_t *g, const char *patterns, uint64_t *ts_ns, char *name, size_t nlen,
+            char *value, size_t vlen)
 {
     hg_parm_t p[4];
     char *b = g->buf.va;
@@ -92,6 +94,7 @@ int gp_wait(gp_ctx_t *g, const char *patterns, uint64_t *ts_ns)
     if (pl > 1024)
         return HG_VERR_INVALID_PARAMETER;
     memcpy(b, patterns, pl);
+    memset(b + 1024, 0, 4096 + 1);
     pbuf(&p[0], g, 0, (uint32_t)pl, HG_HGCM_DIR_TO_HOST);
     memset(&p[1], 0, sizeof(p[1]));
     p[1].type = HG_HGCM_PARM_64BIT;
@@ -99,11 +102,26 @@ int gp_wait(gp_ctx_t *g, const char *patterns, uint64_t *ts_ns)
     pbuf(&p[2], g, 1024, 4096, HG_HGCM_DIR_FROM_HOST);   /* name, value, flags of the change */
     memset(&p[3], 0, sizeof(p[3]));
     p[3].type = HG_HGCM_PARM_32BIT;
-    rc = hg_hgcm_call_to(g->dev, g->client, GP_FN_GET_NOTIFICATION, p, 4, &result, 0);
+    if (g->req)
+        rc = hg_hgcm_call_buf(g->dev, g->req, g->client, GP_FN_GET_NOTIFICATION, p, 4, &result, 0);
+    else
+        rc = hg_hgcm_call_to(g->dev, g->client, GP_FN_GET_NOTIFICATION, p, 4, &result, 0);
     if (rc < 0)
         return rc;
-    if (result >= 0)
+    if (result >= 0) {
+        /* the buffer holds "name\0value\0flags\0..." */
+        const char *n = b + 1024;
+        const char *v = memchr(n, '\0', 4096) ? n + strlen(n) + 1 : n;
         *ts_ns = p[1].v64;
+        if (name && nlen) {
+            strncpy(name, n, nlen - 1);
+            name[nlen - 1] = '\0';
+        }
+        if (value && vlen) {
+            strncpy(value, v < b + 1024 + 4096 ? v : "", vlen - 1);
+            value[vlen - 1] = '\0';
+        }
+    }
     return result;
 }
 int gp_get(gp_ctx_t *g, const char *name, char *value, size_t len, uint64_t *ts_ns)

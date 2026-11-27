@@ -14,7 +14,9 @@ $HgHome = if ($env:HOUSEGUEST_HOME) { $env:HOUSEGUEST_HOME } else { Join-Path $H
 $HgSettingsFile = Join-Path $HgHome "settings.json"
 function Get-HgSettings {
     $s = $null
-    if (Test-Path $HgSettingsFile) { try { $s = Get-Content $HgSettingsFile -Raw | ConvertFrom-Json } catch { $s = $null } }
+    # read as UTF-8, the way Save-HgSettings writes it (Get-Content in PowerShell 5.1 would read the ANSI code page
+    # and garble folder names with Japanese or accented letters)
+    if (Test-Path -LiteralPath $HgSettingsFile) { try { $s = [IO.File]::ReadAllText($HgSettingsFile, [Text.Encoding]::UTF8) | ConvertFrom-Json } catch { $s = $null } }
     if (-not $s) { $s = [pscustomobject]@{} }
     foreach ($k in "vm", "key", "image", "sdp") { if (-not ($s.PSObject.Properties.Name -contains $k)) { $s | Add-Member $k $null } }
     if (-not ($s.PSObject.Properties.Name -contains "shares")) { $s | Add-Member shares @() }
@@ -22,7 +24,7 @@ function Get-HgSettings {
 }
 function Save-HgSettings($s) {
     New-Item -ItemType Directory -Force $HgHome | Out-Null
-    [IO.File]::WriteAllText($HgSettingsFile, ($s | ConvertTo-Json -Depth 4))
+    [IO.File]::WriteAllText($HgSettingsFile, ($s | ConvertTo-Json -Depth 4), (New-Object Text.UTF8Encoding($false)))
 }
 $HgSettings = Get-HgSettings
 $HgVm = if ($env:HOUSEGUEST_VM) { $env:HOUSEGUEST_VM } elseif ($HgSettings.vm) { $HgSettings.vm } else { "qnxvm" }
