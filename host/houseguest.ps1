@@ -231,11 +231,10 @@ function Get-PlainPath([string]$p) {
     return $null
 }
 
+# "env" where qnxsdp-env.bat ran, else the SDP folder (QNX_SDP or the one setup saved), else $null
 function Find-Sdp {
     if ($env:QNX_HOST -and $env:QNX_TARGET) { return "env" }
-    $d = if ($env:QNX_SDP) { $env:QNX_SDP } else { $HgSettings.sdp }
-    if ($d -and (Test-Path (Join-Path $d "qnxsdp-env.bat"))) { return $d }
-    return $null
+    return Get-HgSdpDir
 }
 
 # run a command in the SDP environment with VirtualBox on PATH (one .bat: %PATH% must expand after the SDP set it)
@@ -307,6 +306,9 @@ switch ($cmd) {
         if ($rc -ne 0) { Stop-Houseguest "mkqnximage failed (exit $rc)$(if (-not $plainDir) { "; its folder '$dir' has a space or a non-ASCII letter, which mkqnximage was not tested with: try a plain path like C:\qnxvm" })" }
         $HgSettings.image = $dir
         $HgSettings.vm = $Vm
+        # the SDP that just built houseguestd: a later window without qnxsdp-env.bat (doctor, setup, test) finds it
+        $sdpDir = Get-HgSdpDir
+        if ($sdpDir) { $HgSettings.sdp = $sdpDir }
         # "set HOUSEGUEST_KEY=..." lasts only for that window: keep the key so a new window finds it too
         if ($env:HOUSEGUEST_KEY -and (Test-Path -LiteralPath $env:HOUSEGUEST_KEY -PathType Leaf)) { $HgSettings.key = [IO.Path]::GetFullPath($env:HOUSEGUEST_KEY) }
         Save-HgSettings $HgSettings
@@ -466,6 +468,8 @@ switch ($cmd) {
         }
         $sdp = Find-Sdp
         Show-Check ([bool]$sdp) "QNX SDP 8.0 ($(if ($sdp -eq 'env') { 'environment' } elseif ($sdp) { $sdp } else { 'not found' }))" "run qnxsdp-env.bat, or set QNX_SDP to the SDP folder"
+        # setup and test call the SDP's qnxsdp-env.bat themselves; the user's own qcc needs it in the window
+        if ($sdp -and $sdp -ne 'env' -and -not (Get-Command qcc -ErrorAction SilentlyContinue)) { Write-Output "note  qcc is not on this window's PATH: run `"$sdp\qnxsdp-env.bat`" before you build your own programs here" }
         $shf = Join-Path $repo "tests\qnx_rw.sh"
         if (Test-Path $shf) { Show-Check (-not ([IO.File]::ReadAllText($shf).Contains("`r`n"))) "shell scripts have LF line endings" "clone again; the repository's .gitattributes keeps them LF" }
         Show-Check ([bool](Get-Command ssh.exe -ErrorAction SilentlyContinue)) "ssh.exe (Windows OpenSSH client)" "Settings > Apps > Optional features > OpenSSH Client"
@@ -502,6 +506,9 @@ switch ($cmd) {
             if (-not (Confirm-Hg "Continue? (y/N)")) { Stop-Houseguest "stopped; nothing was run" 0 }
         }
         if (-not (Test-Running)) { Stop-Houseguest "the VM '$Vm' is not running (houseguest up)" 3 }
+        # build.cmd and the doctor checks read QNX_SDP: in a window without qnxsdp-env.bat, pass the saved folder
+        $sdp = Find-Sdp
+        if ($sdp -and $sdp -ne "env") { $env:QNX_SDP = $sdp }
         & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo "tools\dev-deploy.ps1") -NoStart
         if ($LASTEXITCODE -ne 0) { Stop-Houseguest "could not build or copy the test programs (exit $LASTEXITCODE)" }
         $rc = 0

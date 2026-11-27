@@ -44,14 +44,15 @@ This makes the VM `hgvm` (default settings: 1 GB of RAM, 2 CPUs, the host-only n
 starts it without a window.
 
 Now go back to step 3 of the Quick start and stay in this Command Prompt. A `set` line lasts only for its
-window. `houseguest setup` saves the VM name and the key from `HOUSEGUEST_KEY` in the settings, so later
-windows find both.
+window. `houseguest setup` saves the VM name, the key from `HOUSEGUEST_KEY` and the SDP folder in the
+settings, so later windows find them.
 
 ## Settings
 
-Settings live in `%USERPROFILE%\.houseguest\settings.json` (`setup` writes the VM name, the image folder
-and the key; `share add` and `share rm` the shares). `houseguest help` shows the file in use. These
-environment variables override the settings:
+Settings live in `%USERPROFILE%\.houseguest\settings.json` (`setup` writes the VM name, the image folder,
+the key and the SDP folder; `share add` and `share rm` the shares). `houseguest help` shows the file in
+use. With the SDP folder there, `houseguest setup` and `houseguest test` also work in a window where
+`qnxsdp-env.bat` did not run. These environment variables override the settings:
 
 - `HOUSEGUEST_VM`: the VM name (default `qnxvm`)
 - `HOUSEGUEST_KEY`: the ssh private key (default `%USERPROFILE%\.ssh\id_ed25519`)
@@ -59,7 +60,7 @@ environment variables override the settings:
 - `HOUSEGUEST_IP`: the VM's address, needed only before `houseguestd` has run once
 - `HOUSEGUEST_SSH_OPTS`: more ssh options, separated by spaces
 - `HOUSEGUEST_HOME`: another folder for the settings
-- `QNX_SDP`: the SDP folder (not needed where `qnxsdp-env.bat` ran)
+- `QNX_SDP`: the SDP folder (not needed where `qnxsdp-env.bat` ran, or once `setup` has saved it)
 - `VBOX_MSI_INSTALL_PATH`: the VirtualBox folder (its installer sets it)
 
 ## Turning off the run command

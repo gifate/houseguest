@@ -25,12 +25,16 @@ the toolchain `qcc -Vgcc_ntox86_64`; Windows 11.
 
 ## Quick start
 
-Do all three steps in one Command Prompt where the SDP's `qnxsdp-env.bat` ran (for example
-`%USERPROFILE%\qnx800\qnxsdp-env.bat`; `mkqnximage` and `qcc` need it).
+Type all three steps in one window, in order. The commands are for a Command Prompt, so the first line is
+`cmd`: in PowerShell (what Windows Terminal opens by default) it turns the window into a Command Prompt; in
+a Command Prompt it starts another one, which does no harm. The second line sets up the QNX SDP for
+`mkqnximage` and `qcc`; change the folder if QNX Software Center put the SDP 8.0 somewhere else.
 
-1. Get Houseguest and put its command on the PATH:
+1. Set up the window, get Houseguest and put its command on the PATH:
 
    ```
+   cmd
+   "%USERPROFILE%\qnx800\qnxsdp-env.bat"
    git clone https://github.com/gifate/houseguest C:\qnx\houseguest
    set PATH=C:\qnx\houseguest\host;%PATH%
    ```
@@ -56,12 +60,13 @@ Do all three steps in one Command Prompt where the SDP's `qnxsdp-env.bat` ran (f
 
 `setup` builds `houseguestd` with `qcc`, adds it to the VM image with mkqnximage snippets and rebuilds the
 image's system partition. This empties `/data` in the VM, so it asks first (from a script or an agent,
-where nobody can answer, it stops unless you add `--yes`). It saves the VM name and the key in the
-settings. `houseguest doctor` checks VirtualBox, the VM and its network, the SDP and the ssh key, and says
-how to fix each problem. `houseguest run` passes each word as one argument; for pipes or `&&`, use
-`houseguest run sh -c "a && b"`. `houseguest down` writes the VM's disks out and turns it off;
-`houseguest up` starts it again. A new Command Prompt needs the `set PATH` line again, and
-`qnxsdp-env.bat` for `qcc`. `houseguest help` lists every command and setting.
+where nobody can answer, it stops unless you add `--yes`). It saves the VM name, the key and the SDP
+folder in the settings. `houseguest doctor` checks VirtualBox, the VM and its network, the SDP and the ssh
+key, and says how to fix each problem. `houseguest run` passes each word as one argument; for pipes or
+`&&`, use `houseguest run sh -c "a && b"`. `houseguest down` writes the VM's disks out and turns it off;
+`houseguest up` starts it again. In a new window, type `cmd` and the `set PATH` line again; `houseguest`
+finds the VM, the key and the SDP in its settings, but your own `qcc` needs `qnxsdp-env.bat` again.
+`houseguest help` lists every command and setting.
 
 ## What you get
 
@@ -71,6 +76,8 @@ how to fix each problem. `houseguest run` passes each word as one argument; for 
 - The QNX clock follows the host clock (slewed with `ClockAdjust`, set at once after a jump).
 - Windows sees the VM's state: `houseguest status`, and the guest properties `/Houseguest/*`.
 - A supervisor restarts the worker if it is killed; `houseguest doctor` names what is missing.
+- `vscode\tasks.json`: VS Code tasks that build the open C file with `qcc` and run it on QNX with
+  `houseguest run`. Start VS Code from the Quick start window (`code .`) so it finds both.
 
 ## How it works
 

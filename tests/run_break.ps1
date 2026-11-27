@@ -18,7 +18,7 @@ $userVm = $HgVm
 if (-not $Vm) { $Vm = $userVm }
 Use-HgTestHome (Join-Path $PSScriptRoot "work\home") $Vm
 $t = $Work
-$Expected = 61
+$Expected = 64
 $log = New-Object System.Collections.Generic.List[string]
 . (Join-Path $PSScriptRoot "lib.ps1")      # (common.ps1 again, now with the test's settings and the same VM)
 $why = Get-HgTestVmProblem $userVm
@@ -175,6 +175,8 @@ try {
     # help: the settings file in use and the same environment variables as docs\SETUP.md (2 lines)
     $ErrorActionPreference = "Continue"
     foreach ($l in @(& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "check_help.ps1"))) { Add-Result "$l" }
+    # the SDP in a window without qnxsdp-env.bat: the folder setup saves, and doctor there (3 lines)
+    foreach ($l in @(& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "check_sdp.ps1"))) { Add-Result "$l" }
     $ErrorActionPreference = "Stop"
     $r = Invoke-HgTimed $Work @("run", "--", "sh", "-c", "echo first; sleep 3; echo second")
     $first = @($r.Lines | Where-Object { $_.Line -eq 'first' })

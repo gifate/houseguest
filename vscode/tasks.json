@@ -1,7 +1,10 @@
 // Sample VS Code tasks for a QNX program kept in a folder shared with houseguest.
-// Copy this file to .vscode\tasks.json in your project. It assumes QNX_SDP is set to your SDP folder and
-// houseguest.cmd is on PATH (README, Quick start). "Ctrl+Shift+B" builds the open C file with qcc;
+// Copy this file to .vscode\tasks.json in your project. "Ctrl+Shift+B" builds the open C file with qcc;
 // "Run on QNX" runs the result in the VM with houseguest run (no copy, no network).
+// The tasks need qcc and houseguest on VS Code's PATH. Start VS Code from the window of the README's Quick
+// start (type "code ." there): the "set PATH" line and qnxsdp-env.bat last only for that window, and VS Code
+// started from the Start menu has neither. Otherwise, add C:\qnx\houseguest\host to your user Path and set
+// QNX_SDP to your SDP folder (user environment variables), then start VS Code again.
 {
     "version": "2.0.0",
     "options": {
@@ -11,7 +14,7 @@
         {
             "label": "Build for QNX (qcc)",
             "type": "shell",
-            "command": "call \"%QNX_SDP%\\qnxsdp-env.bat\" >nul && qcc -Vgcc_ntox86_64 -g -Wall -o \"${fileBasenameNoExtension}\" \"${fileBasename}\"",
+            "command": "(if not defined QNX_TARGET if defined QNX_SDP call \"%QNX_SDP%\\qnxsdp-env.bat\" >nul) & qcc -Vgcc_ntox86_64 -g -Wall -o \"${fileBasenameNoExtension}\" \"${fileBasename}\"",
             "options": { "cwd": "${fileDirname}" },
             "group": { "kind": "build", "isDefault": true },
             "problemMatcher": "$gcc"

@@ -11,7 +11,7 @@ $HgEnvVars = [ordered]@{
     HOUSEGUEST_IP         = "the VM's address, needed only before houseguestd has run once"
     HOUSEGUEST_SSH_OPTS   = "more ssh options, separated by spaces"
     HOUSEGUEST_HOME       = "another folder for the settings (default %USERPROFILE%\.houseguest)"
-    QNX_SDP               = "the QNX SDP 8.0 folder (not needed after qnxsdp-env.bat)"
+    QNX_SDP               = "the QNX SDP 8.0 folder (not needed after qnxsdp-env.bat, or once setup saved it)"
     VBOX_MSI_INSTALL_PATH = "the VirtualBox folder (its installer sets it)"
 }
 $HgHome = if ($env:HOUSEGUEST_HOME) { $env:HOUSEGUEST_HOME } else { Join-Path $HOME ".houseguest" }   # tests use their own
@@ -36,6 +36,21 @@ $HgKey = if ($env:HOUSEGUEST_KEY) { $env:HOUSEGUEST_KEY } elseif ($HgSettings.ke
 $HgUser = if ($env:HOUSEGUEST_USER) { $env:HOUSEGUEST_USER } else { "root" }
 $HgVBox = Join-Path $(if ($env:VBOX_MSI_INSTALL_PATH) { $env:VBOX_MSI_INSTALL_PATH } else { "C:\Program Files\Oracle\VirtualBox" }) "VBoxManage.exe"
 $HgState = $HgHome
+
+# The QNX SDP 8.0 folder (the one with qnxsdp-env.bat), or $null: QNX_SDP if it is set; else the SDP that
+# qnxsdp-env.bat set up in this window (it sets QNX_TARGET to <SDP>/target/qnx); else the folder houseguest
+# setup saved in the settings, so that a later window without qnxsdp-env.bat finds it too.
+function Test-HgSdpDir([string]$d) { return [bool]($d -and (Test-Path -LiteralPath (Join-Path $d "qnxsdp-env.bat") -PathType Leaf)) }
+function Get-HgSdpDir {
+    if ($env:QNX_SDP) { if (Test-HgSdpDir $env:QNX_SDP) { return [IO.Path]::GetFullPath($env:QNX_SDP).TrimEnd('\') }; return $null }
+    if ($env:QNX_TARGET) {
+        $d = $null
+        try { $d = Split-Path (Split-Path ($env:QNX_TARGET -replace '/', '\')) } catch { $d = $null }   # (too short a path)
+        if (Test-HgSdpDir $d) { return [IO.Path]::GetFullPath($d).TrimEnd('\') }
+    }
+    if (Test-HgSdpDir $HgSettings.sdp) { return $HgSettings.sdp }
+    return $null
+}
 
 function Get-HgVmState([string]$vm = $HgVm) {
     $ErrorActionPreference = "Continue"     # (callers with "Stop" would turn the "no such VM" message into an error)

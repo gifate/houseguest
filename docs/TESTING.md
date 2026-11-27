@@ -4,8 +4,8 @@ The tests check Houseguest's own behaviour on a real VM. They print one PASS or 
 missing line, an unexpected line or a failing command counts as a failure, and the result count must
 match the number the script expects. A script exits with status 0 only if every check passed.
 
-In the Command Prompt of the README's Quick start (where `qnxsdp-env.bat` ran, or with `QNX_SDP` set to
-the SDP folder), after `houseguest setup` and with the VM up (`houseguest up`):
+In the Command Prompt of the README's Quick start, or a later one with its `set PATH` line, after
+`houseguest setup` (it saves the SDP folder the build needs) and with the VM up (`houseguest up`):
 
 ```
 houseguest test
@@ -43,11 +43,13 @@ of the `houseguestd` that was built.
   `down` and `up`, and the VM with its network cable unplugged. It checks first that the VM image runs
   the `houseguestd` that was just built. It also checks that `setup` and `test` stop and ask for
   `--yes` when nobody can answer their question, that `run` says so when it runs outside every
-  shared folder, that `down` turns the VM off and says so, and that `houseguest help` shows the
-  settings file in use and the same environment variables as [SETUP.md](SETUP.md).
+  shared folder, that `down` turns the VM off and says so, that `houseguest help` shows the
+  settings file in use and the same environment variables as [SETUP.md](SETUP.md), and that
+  `houseguest doctor` in a window without `qnxsdp-env.bat` finds the SDP folder `setup` saved.
 
 Each script also proved that it can fail. The checks added after a review were run against the code
 before the fix they guard, and the interrupt counters were checked with a build that never wakes on
 interrupts. The small `tests\check_*.ps1` scripts repeat single checks so they can be broken on purpose
 quickly; `check_test_vm.ps1` checks that the scripts above use the user's VM and stop otherwise (it uses
-VM names that do not exist, so it starts nothing). `check_help.ps1` needs no VM.
+VM names that do not exist, so it starts nothing). `check_help.ps1` and `check_sdp.ps1` need no VM and
+no SDP.
