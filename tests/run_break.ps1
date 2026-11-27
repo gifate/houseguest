@@ -15,6 +15,7 @@ if (-not $Work) { $Work = Join-Path $PSScriptRoot "work\share-up" }   # ($PSScri
 $root = Split-Path $PSScriptRoot -Parent
 . (Join-Path $root "host\common.ps1")      # the user's settings first: they name the VM and the key
 $userVm = $HgVm
+$userImage = "$($HgSettings.image)"        # (check_temp.ps1 may work in the VM folder when the clone's path is not plain)
 if (-not $Vm) { $Vm = $userVm }
 Use-HgTestHome (Join-Path $PSScriptRoot "work\home") $Vm
 $t = $Work
@@ -178,7 +179,8 @@ try {
     # the SDP in a window without qnxsdp-env.bat: the folder setup saves, and doctor there (3 lines)
     foreach ($l in @(& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "check_sdp.ps1"))) { Add-Result "$l" }
     # TEMP and TMP with a space or a non-ASCII letter, which mkqnximage cannot use: setup makes them plain (6 lines)
-    foreach ($l in @(& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "check_temp.ps1"))) { Add-Result "$l" }
+    $imageArg = @(); if ($userImage) { $imageArg = @("-Image", $userImage) }   # (5.1 drops an empty argument)
+    foreach ($l in @(& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "check_temp.ps1") @imageArg)) { Add-Result "$l" }
     # ssh says nothing on a first login and still stops on a changed host key (2 lines)
     foreach ($l in @(& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "check_ssh_quiet.ps1") -Vm $HgVm)) { Add-Result "$l" }
     $ErrorActionPreference = "Stop"

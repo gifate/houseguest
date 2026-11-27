@@ -55,4 +55,8 @@ before the fix they guard, and the interrupt counters were checked with a build 
 interrupts. The small `tests\check_*.ps1` scripts repeat single checks so they can be broken on purpose
 quickly; `check_test_vm.ps1` checks that the scripts above use the user's VM and stop otherwise (it uses
 VM names that do not exist, so it starts nothing). `check_help.ps1`, `check_sdp.ps1` and
-`check_temp.ps1` need no VM and no SDP; `check_ssh_quiet.ps1` needs the VM up.
+`check_temp.ps1` need no VM and no SDP; `check_ssh_quiet.ps1` needs the VM up. `check_temp.ps1` needs a
+folder with a plain path for its stand-in folders: `tests\work` in the clone, else TEMP, else the VM
+folder (or their short names). When the clone's path has a space or Japanese letters, it says on an INFO
+line which one it used. If none of them is plain, it prints one FAIL line that says to clone Houseguest
+to a plain path such as `C:\qnx\houseguest`.

@@ -5,8 +5,8 @@ sizes, flag bits and status codes. These values are the interface itself, so the
 page says where each group was checked, under which license that source is, and whether anything was
 copied. Names, comments and code in this repository are Houseguest's own.
 
-VirtualBox's `VMMDev.h`, `VMMDevCoreTypes.h` and `shflsvc.h` carry the MIT permission notice (they have no
-SPDX line). They include `VBox/types.h` and `VBox/ostypes.h`, which are `GPL-3.0-only OR CDDL-1.0`, so this
+The VirtualBox headers `VMMDev.h`, `VMMDevCoreTypes.h` and `shflsvc.h` carry the MIT permission notice
+(they have no SPDX line). They include `VBox/types.h` and `VBox/ostypes.h`, which are `GPL-3.0-only OR CDDL-1.0`, so this
 project defines the wire structures itself instead of including them. (Headers of the `v7.2.22` tag of
 github.com/VirtualBox/virtualbox, read on 2026-11-27.)
 

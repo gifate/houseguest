@@ -40,6 +40,7 @@ set "PATH=C:\Program Files\Oracle\VirtualBox;%PATH%"
 VBoxManage list vms
 ssh-keygen -t ed25519 -N "" -f hg_key
 mkqnximage --type=vbox --hostname=hgvm --ssh-ident=hg_key.pub --run=-h --force
+VBoxManage list vms
 set HOUSEGUEST_KEY=C:\qnxvm\hg_key
 ```
 
@@ -53,7 +54,9 @@ folder as above, or give a relative path written with `/` (`--ssh-ident=../keys/
 and non-ASCII letters out of the arguments.
 
 This makes the VM `hgvm` (default settings: 1 GB of RAM, 2 CPUs, the host-only network with DHCP) and
-starts it without a window.
+starts it without a window. `mkqnximage`
+prints nothing while it works and then gives the prompt back; the second `VBoxManage list vms` shows
+`"hgvm"` when the VM is there.
 
 Now go back to step 3 of the Quick start and stay in this Command Prompt. A `set` line lasts only for its
 window. `houseguest setup` saves the VM name, the key from `HOUSEGUEST_KEY` and the SDP folder in the

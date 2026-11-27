@@ -207,6 +207,10 @@ Duration: 2:00
 
 - Use `InterruptAttachEvent()` instead, and get the interrupt as a pulse on a channel that also serves
   other messages.
-- Requests that take time, like the HGCM calls of VirtualBox's host services, answer "in progress" and
+- Requests that take time, like the HGCM calls of the VirtualBox host services, answer "in progress" and
   complete later with an interrupt. Houseguest uses them for shared folders.
 - Wrap the device in a resource manager, so other programs use it with `open()` and `read()`.
+
+Oracle, Java, MySQL, and NetSuite are registered trademarks of Oracle and/or its affiliates. VirtualBox
+is a registered trademark of Oracle and/or its affiliates. QNX is a trademark of BlackBerry Limited.
+Other names may be trademarks of their respective owners.

@@ -32,7 +32,8 @@ You need VirtualBox 7.2, the QNX SDP 8.0 and [Git for Windows](https://git-scm.c
 Type all three steps in one window, in order. The commands are for a Command Prompt, so the first line is
 `cmd`: in PowerShell (what Windows Terminal opens by default) it turns the window into a Command Prompt; in
 a Command Prompt it starts another one, which does no harm. The second line sets up the QNX SDP for
-`mkqnximage` and `qcc`; change the folder if QNX Software Center put the SDP 8.0 somewhere else.
+`mkqnximage` and `qcc`; change the folder if QNX Software Center put the SDP 8.0 somewhere else. It
+prints each line it runs, about 30 lines with your whole PATH; that is normal.
 
 1. Set up the window, get Houseguest and put its command on the PATH:
 
@@ -82,7 +83,15 @@ finds the VM, the key and the SDP in its settings, but your own `qcc` needs `qnx
 - Windows sees the VM's state: `houseguest status`, and the guest properties `/Houseguest/*`.
 - A supervisor restarts the worker if it is killed; `houseguest doctor` names what is missing.
 - `vscode\tasks.json`: VS Code tasks that build the open C file with `qcc` and run it on QNX with
-  `houseguest run`. Start VS Code from the Quick start window (`code .`) so it finds both.
+  `houseguest run`. VS Code reads tasks from `.vscode\tasks.json` in the folder it opens, so copy the
+  file there and start VS Code from the Quick start window, where `qcc` and `houseguest` are on the PATH:
+
+  ```
+  cd /d C:\qnx\houseguest\examples
+  mkdir .vscode
+  copy C:\qnx\houseguest\vscode\tasks.json .vscode\
+  code .
+  ```
 
 ## How it works
 
@@ -135,9 +144,9 @@ end. Logs go to `tests\results\`. See [docs/TESTING.md](docs/TESTING.md).
 
 ## License and provenance
 
-MIT (`LICENSE`). VirtualBox's `VMMDev.h` and `shflsvc.h` carry the MIT notice, but they include headers
-under GPL-3.0-only OR CDDL-1.0 (`VBox/types.h`, `VBox/ostypes.h`), so this project defines the wire
-structures itself. Where each interface value was checked:
+MIT (`LICENSE`). The VirtualBox headers `VMMDev.h` and `shflsvc.h` carry the MIT notice, but they
+include headers under GPL-3.0-only OR CDDL-1.0 (`VBox/types.h`, `VBox/ostypes.h`), so this project
+defines the wire structures itself. Where each interface value was checked:
 [docs/PROVENANCE.md](docs/PROVENANCE.md). Notices for the MIT sources: `THIRD-PARTY-NOTICES.md`.
 
 ## How this was built
@@ -147,6 +156,8 @@ agent wrote the C and PowerShell code, ran the tests on a QNX 8.0 VM and wrote t
 AI review sessions read the code and the test logs. The problems they found were fixed, and most of
 them now have a test.
 
-Oracle and VirtualBox are trademarks or registered trademarks of Oracle and/or its affiliates. QNX is a
-trademark of BlackBerry Limited. Microsoft, PowerShell and Windows are trademarks of the Microsoft group
-of companies. Houseguest is an independent project. It is not affiliated with or endorsed by any of them.
+Oracle, Java, MySQL, and NetSuite are registered trademarks of Oracle and/or its affiliates. VirtualBox
+is a registered trademark of Oracle and/or its affiliates. QNX is a trademark of BlackBerry Limited.
+Microsoft, PowerShell and Windows are trademarks of the Microsoft group of companies. Other names may be
+trademarks of their respective owners. Houseguest is an independent project. It is not affiliated with
+or endorsed by Oracle, BlackBerry or Microsoft.
