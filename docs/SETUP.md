@@ -15,7 +15,8 @@ Houseguest uses a VM made by `mkqnximage`, which comes with the QNX SDP 8.0. If 
 
 `mkqnximage` names the VirtualBox VM after the image's host name (`--hostname`; without it the name is
 `noname`). Houseguest finds the VM by that name, so pick one that `VBoxManage list vms` does not show yet.
-Below it is `hgvm`.
+Below it is `hgvm`. A later `mkqnximage` in the same folder with another `--hostname` renames the VM; run
+`houseguest setup` again after that, so the settings have the new name.
 
 In a Command Prompt where the SDP's `qnxsdp-env.bat` ran:
 
