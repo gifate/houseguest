@@ -23,6 +23,12 @@ $log = New-Object System.Collections.Generic.List[string]
 . (Join-Path $PSScriptRoot "lib.ps1")      # (common.ps1 again, now with the test's settings and the same VM)
 $why = Get-HgTestVmProblem $userVm
 if ($why) { Write-Output "FAIL $why"; exit 1 }
+# A parent that started this script in a new process group (break_test.py, some CI runners) turned Ctrl+C off
+# for it, and children inherit that: turn it back on, as in a normal console, before the Ctrl+C check.
+Add-Type -Namespace HgBreak -Name Native -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern bool SetConsoleCtrlHandler(System.IntPtr handler, bool add);
+'@
+[void][HgBreak.Native]::SetConsoleCtrlHandler([IntPtr]::Zero, $false)
 $gw = Join-Path $root "host\houseguest.cmd"
 $cableOff = $false
 
