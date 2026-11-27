@@ -26,7 +26,7 @@ Houseguest has a Windows side (`host\houseguest.ps1`, called through `houseguest
    runs at the priority of the program that sent it (QNX message passing passes the priority on).
 2. The thread takes a per-request DMA buffer (512 KB, physically contiguous) and builds an HGCM call
    whose data buffer is a list of physical pages.
-3. It writes the request's physical address (below 4 GB, from `/memory/below4G/ram/sysram`) to the
+3. It writes the request's physical address (below 4 GB, typed memory from `/memory/below4G`) to the
    VMMDev I/O port. The host answers "in progress".
 4. The host finishes and raises the device interrupt. `InterruptAttachEvent` turns it into a pulse for
    the IRQ thread, which runs at priority 21. It acknowledges the events and wakes the waiting thread.

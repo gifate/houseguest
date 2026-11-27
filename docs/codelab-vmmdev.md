@@ -18,8 +18,8 @@ Duration: 0:03
 On QNX a driver is an ordinary process. In this codelab you write one for a real PCI device without any
 hardware: the VMMDev, which every VirtualBox VM has (vendor 0x80EE, device 0xCAFE). You will:
 
-- find the device and become its owner with `libpci`,
-- get permission for `in`/`out` instructions and map its I/O port,
+- get permission for `in`/`out` instructions,
+- find the device and become its owner with `libpci`, and map its I/O port,
 - get a page of memory the device can reach, below 4 GB,
 - send it requests (who you are, what time it is),
 - turn your thread into an interrupt service thread and wake it from Windows.
@@ -28,7 +28,7 @@ QNX 8.0 replaced interrupt service routines with interrupt service threads. This
 `InterruptAttachThread()` and `InterruptWait()`.
 
 The finished program is `examples/vmmdev-hello/vmmdev-hello.c` in the
-[Houseguest repository](https://github.com/gifate/houseguest), about 170 lines.
+[Houseguest repository](https://github.com/gifate/houseguest), under 200 lines.
 
 ## What you need
 
@@ -49,6 +49,21 @@ qcc -Vgcc_ntox86_64 -o vmmdev-hello vmmdev-hello.c -lpci
 scp vmmdev-hello root@<VM address>:/tmp/
 ssh root@<VM address> /tmp/vmmdev-hello
 ```
+
+## Get I/O privilege first
+
+Duration: 0:04
+
+A thread needs I/O privilege before it may use `in` and `out`. In QNX 8.0 ask for the lowest level that
+is enough, `_NTO_IO_LEVEL_1`:
+
+```c
+ThreadCtl(_NTO_TCTL_IO_LEVEL, (void *)(uintptr_t)_NTO_IO_LEVEL_1);
+```
+
+Do this before the first `libpci` call. In this VM the PCI library reads the configuration space with
+`in`/`out` instructions inside your process: without the privilege, `pci_device_find()` ends the program
+with "Memory fault". Run the program as root, or `ThreadCtl()` fails.
 
 ## Find the device
 
@@ -80,19 +95,15 @@ pci_device_read_irq(dev, &nirq, irq);
 
 Pick the entry whose `type` is `pci_asType_e_IO`.
 
-## Get access to the I/O port
+## Map the I/O port
 
-Duration: 0:04
+Duration: 0:02
 
-A thread needs I/O privilege before it may use `in` and `out`. In QNX 8.0 ask for the lowest level that
-is enough, `_NTO_IO_LEVEL_1`, then map the port:
+With the privilege in place, map the four bytes of the port:
 
 ```c
-ThreadCtl(_NTO_TCTL_IO_LEVEL, (void *)(uintptr_t)_NTO_IO_LEVEL_1);
 port = mmap_device_io(4, io);
 ```
-
-Run the program as root. Without the privilege, `ThreadCtl()` fails and `out32()` would fault.
 
 ## Memory the device can reach
 
@@ -100,14 +111,19 @@ Duration: 0:06
 
 The device reads your requests from physical memory, and the I/O port takes a 32-bit address. So the
 memory must be contiguous and below 4 GB, even in a VM with more memory. Typed memory gives exactly
-that: open the pool `/memory/below4G/ram/sysram`, map one page from it, and ask for its physical address
-with `mem_offset64()`:
+that: open the region `/memory/below4G`, map one page from it, and ask for its physical address with
+`mem_offset64()`:
 
 ```c
-tm = posix_typed_mem_open("/memory/below4G/ram/sysram", O_RDWR, POSIX_TYPED_MEM_ALLOCATE_CONTIG);
+tm = posix_typed_mem_open("/memory/below4G", O_RDWR, POSIX_TYPED_MEM_ALLOCATE_CONTIG);
 page = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, tm, 0);
 mem_offset64(page, NOFD, 4096, &pa, &contig);
 ```
+
+Why not `/memory/below4G/ram/sysram`? Look at `pidin syspage=asinfo` in the VM. Its startup files only
+the RAM from 16 MB to 96 MB under that name and the rest of the RAM under `/memory/device/ram/sysram`.
+The small range can be used up at boot, and then `mmap()` fails with ENOMEM. `/memory/below4G` takes
+system RAM anywhere below 4 GB.
 
 ## Send requests
 
@@ -164,7 +180,15 @@ which events were pending, and reading them lowers the line. Pass `_NTO_INTR_WAI
 next `InterruptWait()` so the kernel unmasks the line again. If the events are 0, another device shares
 the line; wait again.
 
+The whole run, in our VM (your addresses and clock will differ):
+
 ```
+VMMDev: I/O port 0xd040, interrupt 11
+request page at physical address 0x6990000
+report guest info: rc 0
+host clock (UTC): Fri Nov 27 01:14:10 2026
+filter mask: rc 0
+waiting up to 60 s; on Windows run: VBoxManage controlvm <vm> setvideomodehint 800 600 32
 interrupt: host events 0x4 (display change request)
 ```
 

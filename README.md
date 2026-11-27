@@ -69,7 +69,7 @@ folders (served as a resource manager on `/host`) and guest properties (state, a
 |---|---|---|
 | `pci_device_find`, `pci_device_attach`, `pci_device_read_ba`, `pci_device_read_irq` (libpci) | src/vmmdev.c | find the VMMDev (80ee:cafe) and become its owner |
 | `ThreadCtl(_NTO_TCTL_IO_LEVEL)`, `mmap_device_io`, `out32` | src/vmmdev.c | write request addresses to the I/O port |
-| `posix_typed_mem_open` (`/memory/below4G/ram/sysram`), `mem_offset64` | src/vmmdev.c | contiguous request memory below 4 GB |
+| `posix_typed_mem_open` (`/memory/below4G`), `mem_offset64` | src/vmmdev.c | contiguous request memory below 4 GB |
 | `InterruptAttachEvent`, `MsgReceivePulse`, `InterruptUnmask` | src/vmmdev.c | host completions as interrupt pulses |
 | `resmgr_attach` (`_RESMGR_FLAG_DIR`), `iofunc_*`, `_IO_XTYPE_READDIR`, `DCMD_FSYS_STATVFS` | src/houseguestd.c | the `/host` file system |
 | `MsgInfo` (`_NTO_MI_UNBLOCK_REQ`) | src/houseguestd.c | a long read or write returns early on Ctrl+C |

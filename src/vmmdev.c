@@ -33,15 +33,20 @@ int hg_dma_alloc(hg_dma_t *d, size_t len, int below4g)
     void *va = MAP_FAILED;
     off64_t pa = 0;
     size_t contig = 0;
+    int typed = 0;
 
     len = (len + PAGE_SZ - 1) & ~(size_t)(PAGE_SZ - 1);
     if (below4g) {
-        int fd = posix_typed_mem_open("/memory/below4G/ram/sysram", O_RDWR,
-                                      POSIX_TYPED_MEM_ALLOCATE_CONTIG);
-        if (fd >= 0) {
-            va = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-            close(fd);
+        /* Contiguous system RAM below 4 GB. The pool is /memory/below4G, not /memory/below4G/ram/sysram:
+         * in mkqnximage's VirtualBox VM the startup files only 16-96 MB under that narrower name
+         * (pidin syspage=asinfo), and that range can be used up at boot, which makes mmap() fail
+         * with ENOMEM. */
+        int tm = posix_typed_mem_open("/memory/below4G", O_RDWR, POSIX_TYPED_MEM_ALLOCATE_CONTIG);
+        if (tm >= 0) {
+            va = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, tm, 0);
+            close(tm);
         }
+        typed = (va != MAP_FAILED);
     }
     if (va == MAP_FAILED) {
         va = mmap(NULL, len, PROT_READ | PROT_WRITE,
@@ -63,6 +68,7 @@ int hg_dma_alloc(hg_dma_t *d, size_t len, int below4g)
     d->va = va;
     d->pa = (uint64_t)pa;
     d->len = len;
+    d->typed = typed;
     return 0;
 }
 

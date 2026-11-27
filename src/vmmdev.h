@@ -186,6 +186,7 @@ typedef struct {
     void     *va;
     uint64_t  pa;
     size_t    len;
+    int       typed;    /* 1: typed memory below 4 GB; 0: any contiguous memory (checked against 4 GB if asked) */
 } hg_dma_t;
 
 int  hg_dma_alloc(hg_dma_t *d, size_t len, int below4g);

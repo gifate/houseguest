@@ -4,3 +4,6 @@ tests/last_rw.log
 tests/last_break.log
 tests/work/
 tests/results/
+# programs built from the examples (QNX binaries are not redistributed)
+examples/hello/hello
+examples/vmmdev-hello/vmmdev-hello

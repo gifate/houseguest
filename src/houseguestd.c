@@ -1478,12 +1478,12 @@ static int status_read(resmgr_context_t *ctp, io_read_t *msg, RESMGR_OCB_T *ocb)
                            "houseguestd %s\nstatus %s\nmount %s\nhost VirtualBox %u.%u.%u\n"
                            "completions %s (irq %d)\nshares in use %s\naddress %s\n"
                            "clock host-qnx %d ms (%s)\nworker pid %d, restarts %u, clients of a killed run disconnected %u, waits of a killed run cancelled %u\n"
-                           "previous run %s\nlong waits in %s\nrun %s, %u commands run, %u running\nshare changes from the host %u\nstats %s\n",
+                           "previous run %s\nlong waits in %s\nrequests in %s\nrun %s, %u commands run, %u running\nshare changes from the host %u\nstats %s\n",
                            HG_VERSION, cur_status, mountpoint, dev.host_major, dev.host_minor,
                            dev.host_build, dev.use_irq ? "by interrupt" : "by polling", dev.irq,
                            sh[0] ? sh : "-", cur_ip[0] ? cur_ip : "-", clock_diff_ms,
                            sync_sec ? "kept on host time" : "not synced", (int)getpid(), restarts, old_clients,
-                           old_waits, prev_run, longwait_where, run_disabled ? "off (-R)" : "on", runs_done, jobs_running(), share_changes, st);
+                           old_waits, prev_run, longwait_where, dev.slots.typed ? "typed memory below 4 GB" : "contiguous memory (not typed memory)", run_disabled ? "off (-R)" : "on", runs_done, jobs_running(), share_changes, st);
     if (len >= sizeof(buf))
         len = sizeof(buf) - 1;
     n = 0;
@@ -2083,7 +2083,7 @@ static int longwait_shm(uint8_t **va, uint64_t *pa)
     int e, fd = shm_open(LONGWAIT_SHM, O_RDWR | O_CREAT | O_EXCL, 0600);
 
     if (fd >= 0) {
-        int tm = posix_typed_mem_open("/memory/below4G/ram/sysram", O_RDWR, POSIX_TYPED_MEM_ALLOCATE_CONTIG);
+        int tm = posix_typed_mem_open("/memory/below4G", O_RDWR, POSIX_TYPED_MEM_ALLOCATE_CONTIG);
         if (tm < 0 || shm_ctl(fd, SHMCTL_ANON | SHMCTL_TYMEM | SHMCTL_PHYS, (uint64_t)tm, LONGWAIT_LEN) == -1) {
             e = errno;
             if (tm >= 0)
@@ -2121,9 +2121,9 @@ static int longwait_alloc(void)
     uint64_t pa = 0;
 
     if (longwait_shm(&va, &pa) == 0) {
-        share_wait_req = (hg_dma_t){ va, pa, HG_SLOT_SIZE };
-        run_wait_req = (hg_dma_t){ va + HG_SLOT_SIZE, pa + HG_SLOT_SIZE, HG_SLOT_SIZE };
-        run_wait_data = (hg_dma_t){ va + 2 * HG_SLOT_SIZE, pa + 2 * HG_SLOT_SIZE, 8192 };
+        share_wait_req = (hg_dma_t){ va, pa, HG_SLOT_SIZE, 1 };
+        run_wait_req = (hg_dma_t){ va + HG_SLOT_SIZE, pa + HG_SLOT_SIZE, HG_SLOT_SIZE, 1 };
+        run_wait_data = (hg_dma_t){ va + 2 * HG_SLOT_SIZE, pa + 2 * HG_SLOT_SIZE, 8192, 1 };
         return 0;
     }
     /* fallback: private memory (allocated before supervise(), so a killed worker's pages stay

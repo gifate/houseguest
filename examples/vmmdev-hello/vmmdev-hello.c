@@ -38,7 +38,7 @@ static uintptr_t port;      /* the device's I/O port, mapped for in/out */
 static uint8_t  *page;      /* one page of memory the device can reach */
 static uint32_t  page_pa;   /* its physical address (below 4 GB) */
 
-/* Step 5: a request is a structure in memory. Writing its physical address to the I/O port makes
+/* Step 6: a request is a structure in memory. Writing its physical address to the I/O port makes
  * the host handle it before out32() returns; the answer is in the same memory. */
 static void *req_new(uint32_t type, uint32_t size)
 {
@@ -76,14 +76,23 @@ int main(void)
     struct req_events *ev;
     time_t t;
 
-    /* Step 1: find the device by vendor and device id */
+    setvbuf(stdout, NULL, _IOLBF, 0);           /* each line at once, also through ssh */
+
+    /* Step 1: in/out instructions for this thread. Ask first: libpci reads the PCI configuration
+     * space with in/out instructions inside this process. */
+    if (ThreadCtl(_NTO_TCTL_IO_LEVEL, (void *)(uintptr_t)_NTO_IO_LEVEL_1) == -1) {
+        perror("ThreadCtl (run as root)");
+        return 1;
+    }
+
+    /* Step 2: find the device by vendor and device id */
     bdf = pci_device_find(0, 0x80EE, 0xCAFE, PCI_CCODE_ANY);
     if (bdf == PCI_BDF_NONE) {
         fprintf(stderr, "no VMMDev here: not a VirtualBox VM\n");
         return 1;
     }
 
-    /* Step 2: become its owner, then read its I/O port and its interrupt */
+    /* Step 3: become its owner, then read its I/O port and its interrupt */
     dev = pci_device_attach(bdf, pci_attachFlags_e_OWNER, &err);
     if (dev == NULL) {
         fprintf(stderr, "pci_device_attach failed (%d); is houseguestd running? slay houseguestd\n", (int)err);
@@ -102,15 +111,16 @@ int main(void)
     }
     printf("VMMDev: I/O port 0x%" PRIx64 ", interrupt %d\n", io, (int)irq[0]);
 
-    /* Step 3: in/out instructions for this thread, and the port mapped */
-    if (ThreadCtl(_NTO_TCTL_IO_LEVEL, (void *)(uintptr_t)_NTO_IO_LEVEL_1) == -1 ||
-        (port = mmap_device_io(4, io)) == (uintptr_t)MAP_FAILED) {
-        perror("I/O access (run as root)");
+    /* Step 4: map the I/O port */
+    if ((port = mmap_device_io(4, io)) == (uintptr_t)MAP_FAILED) {
+        perror("mmap_device_io");
         return 1;
     }
 
-    /* Step 4: one physically contiguous page below 4 GB (the port takes a 32-bit address) */
-    tm = posix_typed_mem_open("/memory/below4G/ram/sysram", O_RDWR, POSIX_TYPED_MEM_ALLOCATE_CONTIG);
+    /* Step 5: one physically contiguous page below 4 GB (the port takes a 32-bit address) */
+    /* Typed memory: system RAM in the region below 4 GB. (The narrower /memory/below4G/ram/sysram
+     * covers only 16-96 MB in this VM and can be used up; see pidin syspage=asinfo.) */
+    tm = posix_typed_mem_open("/memory/below4G", O_RDWR, POSIX_TYPED_MEM_ALLOCATE_CONTIG);
     page = (tm < 0) ? MAP_FAILED : mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, tm, 0);
     if (tm >= 0)
         close(tm);
@@ -121,7 +131,7 @@ int main(void)
     page_pa = (uint32_t)pa;
     printf("request page at physical address 0x%" PRIx32 "\n", page_pa);
 
-    /* Step 5: say who we are (the host refuses most requests before this), then read its clock */
+    /* Step 6: say who we are (the host refuses most requests before this), then read its clock */
     gi = req_new(REQ_REPORT_GUEST_INFO, sizeof(*gi));
     gi->iface_version = 0x10004;
     gi->os_type = OSTYPE_QNX_64;
@@ -133,7 +143,7 @@ int main(void)
         printf("host clock (UTC): %s", asctime(gmtime(&t)));
     }
 
-    /* Step 6: this thread becomes the interrupt service thread for the device's interrupt */
+    /* Step 7: this thread becomes the interrupt service thread for the device's interrupt */
     id = InterruptAttachThread(irq[0], 0);
     if (id == -1) {
         perror("InterruptAttachThread");
@@ -165,7 +175,7 @@ int main(void)
         break;
     }
 
-    /* Step 7: leave the device as we found it */
+    /* Step 8: leave the device as we found it */
     m = req_new(REQ_CTL_FILTER_MASK, sizeof(*m));
     m->not_mask = EVENT_DISPLAY_CHANGE;
     req_send();
