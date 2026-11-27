@@ -4,7 +4,7 @@
 # its error. Uses its own known_hosts in tests\work\ssh-check. Then the same two steps with known_hosts in a
 # folder with a space in its name (as under a user name like "First Last"; ssh splits that option at spaces),
 # once as Houseguest passes it (the short name of the folder) and once in the form for a folder without a short
-# name (an environment variable). Prints four PASS or FAIL lines; exit status 0 only if all passed.
+# name (an ssh config file given with -F). Prints four PASS or FAIL lines; exit status 0 only if all passed.
 # run_break.ps1 runs this script too (with -Vm), so its lines count there.
 # SPDX-License-Identifier: MIT
 param([string]$Vm = "")
@@ -64,21 +64,32 @@ $spDir = Join-Path $PSScriptRoot "work\ssh-check\with space"
 New-Item -ItemType Directory -Force $spDir | Out-Null
 $spKh = Join-Path $spDir "known_hosts"
 $stray = Join-Path $PSScriptRoot "work\ssh-check\with"
-foreach ($form in "short name", "environment variable") {
-    # the options Houseguest gives ssh when its settings folder is $spDir (and, for the second form, that
-    # option as it is made for a folder without a short name)
+foreach ($form in "short name", "config file") {
+    # the options Houseguest gives ssh when its settings folder is $spDir (and, for the second form, the
+    # known_hosts part as it is made for a folder without a short name)
     $keepState = $HgState; $HgState = $spDir
     $o = @(Get-HgSshOpts)
     $HgState = $keepState
-    if ($form -ne "short name") { $o = @($o | ForEach-Object { if ($_ -like 'UserKnownHostsFile=*') { Get-HgKnownHostsOpt $spDir -NoShort } else { $_ } }) }
-    $optKh = @($o | Where-Object { $_ -like 'UserKnownHostsFile=*' })[0]
+    if ($form -ne "short name") {
+        $rest = @()
+        for ($i = 0; $i -lt $o.Count; $i++) {
+            if ($o[$i] -eq "-o" -and $i + 1 -lt $o.Count -and $o[$i + 1] -like 'UserKnownHostsFile=*') { $i++; continue }
+            $rest += $o[$i]
+        }
+        $o = @(Get-HgKnownHostsArgs $spDir -NoShort) + $rest
+    }
+    $ukhf = @($o | Where-Object { $_ -like 'UserKnownHostsFile=*' })
+    $cfgAt = [array]::IndexOf([string[]]$o, "-F")
+    $cfgText = if ($cfgAt -ge 0) { [IO.File]::ReadAllText($o[$cfgAt + 1]) } else { "" }
+    $optKh = if ($cfgAt -ge 0) { "-F with: " + (($cfgText -split "`n" | Where-Object { $_ -like 'UserKnownHostsFile *' }) -join '') } else { "$ukhf" }
     if (Test-Path -LiteralPath $stray) { Remove-Item -LiteralPath $stray -Force }
     [IO.File]::WriteAllText($spKh, "")
     $r1 = Invoke-Ssh 'echo houseguest-ssh-ok' $o
     $saved = [IO.File]::ReadAllText($spKh) -match ("(?m)^" + [regex]::Escape($alias) + " ")
     [IO.File]::WriteAllText($spKh, "$alias ssh-ed25519 $([Convert]::ToBase64String($blob))`n")
     $r2 = Invoke-Ssh 'echo houseguest-ssh-ok' $o
-    $wantForm = if ($form -eq "short name") { $optKh -notmatch '\s' -and $optKh -notmatch '\$\{' } else { $optKh -eq 'UserKnownHostsFile=${HG_KNOWN_HOSTS}' }
+    $wantForm = if ($form -eq "short name") { $cfgAt -lt 0 -and $ukhf.Count -eq 1 -and $ukhf[0] -notmatch '\s' }
+                else { $cfgAt -ge 0 -and $ukhf.Count -eq 0 -and $cfgText -match 'UserKnownHostsFile "[^"]+ [^"]+"' }
     if ($wantForm -and $r1.Rc -eq 0 -and $r1.Err -eq "" -and $saved -and -not (Test-Path -LiteralPath $stray) -and
         $r2.Rc -ne 0 -and $r2.Err -match 'Host key verification failed') { "PASS known_hosts in a folder with a space ($form): the first login saves the host key there and a changed key still stops ssh" }
     else { "FAIL known_hosts in a folder with a space ($form): option '$optKh', first rc=$($r1.Rc) saved=$saved stray=$(Test-Path -LiteralPath $stray) stderr='$($r1.Err)', changed rc=$($r2.Rc) stderr='$($r2.Err)'"; $fails++ }

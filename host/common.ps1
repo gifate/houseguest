@@ -152,31 +152,36 @@ function Get-HgIp {
     return Get-HgProp "/Houseguest/IP"
 }
 
-# The ssh option for the known_hosts file in folder $dir. ssh reads UserKnownHostsFile as a list of files split
-# at spaces, so a folder with a space (under a user name like "First Last") would give two wrong files, and the
-# host key would be neither saved nor checked. Then use the folder's short (8.3) name, which has no space; with
-# none (-NoShort: as on a drive without short names), an environment variable, which ssh expands after the
-# split (OpenSSH 8.4 and later; Windows 11 has 9.5). tests\check_ssh_quiet.ps1 logs in with all three forms.
-function Get-HgKnownHostsOpt([string]$dir, [switch]$NoShort) {
+# The ssh arguments for the known_hosts file in folder $dir. ssh reads UserKnownHostsFile as a list of files
+# split at spaces, so a folder with a space (under a user name like "First Last") would give two wrong files,
+# and the host key would be neither saved nor checked. Then use the folder's short (8.3) name, which has no
+# space; with none (-NoShort: as on a drive without short names), a small ssh config file in that folder with
+# the path in quotes (ssh reads the file as UTF-8 and parses the quotes itself; quotes in a -o argument do not
+# survive PowerShell 5.1, and an environment variable in the option missed a folder with Japanese letters).
+# With -F, ssh reads no other config file. tests\check_ssh_quiet.ps1 logs in with all three forms.
+function Get-HgKnownHostsArgs([string]$dir, [switch]$NoShort) {
     $kh = Join-Path $dir "known_hosts"
-    if ($kh -notmatch '\s') { return "UserKnownHostsFile=$kh" }
+    if ($kh -notmatch '\s') { return @("-o", "UserKnownHostsFile=$kh") }
     if (-not $NoShort) {
         $s = $null
         try { $s = (New-Object -ComObject Scripting.FileSystemObject).GetFolder($dir).ShortPath } catch { $s = $null }
-        if ($s -and $s -notmatch '\s') { return "UserKnownHostsFile=$(Join-Path $s 'known_hosts')" }
+        if ($s -and $s -notmatch '\s') { return @("-o", "UserKnownHostsFile=$(Join-Path $s 'known_hosts')") }
     }
-    $env:HG_KNOWN_HOSTS = $kh
-    return 'UserKnownHostsFile=${HG_KNOWN_HOSTS}'
+    $cfg = Join-Path $dir "ssh_config"
+    $text = "# written by houseguest (host\common.ps1): the known_hosts path in quotes, so that ssh reads one file`n" +
+            "UserKnownHostsFile `"$($kh -replace '\\', '/')`"`n"
+    [IO.File]::WriteAllText($cfg, $text, (New-Object Text.UTF8Encoding($false)))
+    return @("-F", $cfg)
 }
 
 # ssh/scp options (without the user@host part)
 function Get-HgSshOpts {
     New-Item -ItemType Directory -Force $HgState | Out-Null
     $a = @("-i", $HgKey, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
-           "-o", "StrictHostKeyChecking=accept-new", "-o", "HostKeyAlias=houseguest-$HgVm",
-           "-o", (Get-HgKnownHostsOpt $HgState),
-           # Windows OpenSSH 9.5 with the QNX 8.0 sshd: the default cipher/MAC pair fails ("Corrupted MAC")
-           "-c", "aes128-ctr", "-o", "MACs=hmac-sha2-256")
+           "-o", "StrictHostKeyChecking=accept-new", "-o", "HostKeyAlias=houseguest-$HgVm")
+    $a += @(Get-HgKnownHostsArgs $HgState)       # (+= adds each item; inside @(...) it would be one nested item)
+    # Windows OpenSSH 9.5 with the QNX 8.0 sshd: the default cipher/MAC pair fails ("Corrupted MAC")
+    $a += @("-c", "aes128-ctr", "-o", "MACs=hmac-sha2-256")
     # errors only: no "Warning: Permanently added ... to the list of known hosts" on the first login, but a
     # changed host key still stops ssh with its warning (tests\check_ssh_quiet.ps1). ssh keeps the first value
     # of an option, so leave it out when HOUSEGUEST_SSH_OPTS sets its own LogLevel.
