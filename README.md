@@ -25,27 +25,43 @@ the toolchain `qcc -Vgcc_ntox86_64`; Windows 11.
 
 ## Quick start
 
-You need a QNX 8.0 x86_64 VM made with `mkqnximage --type=vbox --hostname=<new VM name> --ssh-ident=<your .pub>`
-([docs/SETUP.md](docs/SETUP.md) shows how) and `HOUSEGUEST_KEY` set to the matching private key
-(`setup` keeps it, so a new window finds it). Use a Command Prompt where the SDP's `qnxsdp-env.bat` ran,
-because the `qcc` line needs it.
+Do all three steps in one Command Prompt where the SDP's `qnxsdp-env.bat` ran (`mkqnximage` and `qcc`
+need it).
 
-```
-git clone https://github.com/gifate/houseguest C:\qnx\houseguest
-set PATH=C:\qnx\houseguest\host;%PATH%
-houseguest setup C:\qnxvm
-houseguest share add examples C:\qnx\houseguest\examples
-houseguest up
-cd C:\qnx\houseguest\examples\hello
-qcc -Vgcc_ntox86_64 -o hello hello.c
-houseguest run ./hello
-```
+1. Get Houseguest and put its command on the PATH:
+
+   ```
+   git clone https://github.com/gifate/houseguest C:\qnx\houseguest
+   set PATH=C:\qnx\houseguest\host;%PATH%
+   ```
+
+2. Make a QNX 8.0 x86_64 VM with [docs/SETUP.md](docs/SETUP.md). It ends with the VM `hgvm` running from
+   `C:\qnxvm` and `HOUSEGUEST_KEY` set to its ssh key. If you already have a VM made with
+   `mkqnximage --type=vbox --ssh-ident=<your .pub>`, set `HOUSEGUEST_KEY` to the matching private key
+   and use the VM's folder in place of `C:\qnxvm` below.
+
+3. Put `houseguestd` into the VM, share a folder, and run a program built on Windows:
+
+   ```
+   houseguest setup C:\qnxvm
+   houseguest doctor
+   houseguest share add examples C:\qnx\houseguest\examples
+   houseguest up
+   cd /d C:\qnx\houseguest\examples\hello
+   qcc -Vgcc_ntox86_64 -o hello hello.c
+   houseguest run ./hello
+   houseguest status
+   houseguest down
+   ```
 
 `setup` builds `houseguestd` with `qcc`, adds it to the VM image with mkqnximage snippets and rebuilds the
 image's system partition. This empties `/data` in the VM, so it asks first (from a script or an agent,
-where nobody can answer, it stops unless you add `--yes`). `houseguest doctor` checks
-VirtualBox, the VM and its network, the SDP and the ssh key, and says how to fix each problem.
-`houseguest run` passes each word as one argument; for pipes or `&&`, use `houseguest run sh -c "a && b"`.
+where nobody can answer, it stops unless you add `--yes`). It saves the VM name and the key in the
+settings. `houseguest doctor` checks VirtualBox, the VM and its network, the SDP and the ssh key, and says
+how to fix each problem. `houseguest run` passes each word as one argument; for pipes or `&&`, use
+`houseguest run sh -c "a && b"`. `houseguest down` writes the VM's disks out and turns it off;
+`houseguest up` starts it again. A new Command Prompt needs the `set PATH` line again, and
+`qnxsdp-env.bat` for `qcc`. `houseguest help` lists every command and setting.
 
 ## What you get
 

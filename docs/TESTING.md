@@ -4,8 +4,8 @@ The tests check Houseguest's own behaviour on a real VM. They print one PASS or 
 missing line, an unexpected line or a failing command counts as a failure, and the result count must
 match the number the script expects. A script exits with status 0 only if every check passed.
 
-From the repository folder, with `QNX_SDP` set, the VM's key known (the one `setup` kept, or
-`HOUSEGUEST_KEY`) and the VM up (`houseguest up`):
+In the Command Prompt of the README's Quick start (where `qnxsdp-env.bat` ran, or with `QNX_SDP` set to
+the SDP folder), after `houseguest setup` and with the VM up (`houseguest up`):
 
 ```
 houseguest test
@@ -15,7 +15,9 @@ It says what it will do and asks first (`--yes` skips the question; with no cons
 script or an agent, it stops unless `--yes` is given). It builds the test programs, copies them to
 `/data/home/root` on the VM over ssh (`tools\dev-deploy.ps1 -NoStart`), then runs `tests\run_rw.ps1` and
 `tests\run_break.ps1`. `run_break.ps1` resets the VM 10 times and unplugs its network cable for a while;
-the cable is plugged back in at the end, also after a failure.
+the cable is plugged back in at the end, also after a failure. On the PC it was tested on (VirtualBox
+7.2.22, a VM with 1 GB of RAM), the whole run takes about 6.5 minutes: about 1 minute for `run_rw.ps1`
+and about 5.5 minutes for `run_break.ps1`. Leave the window open until both `SUMMARY` lines are printed.
 
 The scripts keep their own settings in `tests\work`, but they test only the VM your settings name
 (`houseguest test` passes it as `-Vm`). If that VM is not running, or `-Vm` names another one, they stop
@@ -40,11 +42,12 @@ of the `houseguestd` that was built.
   a cancelled HGCM request, a run whose VM is reset, 10 VM resets, a folder with a Japanese name across
   `down` and `up`, and the VM with its network cable unplugged. It checks first that the VM image runs
   the `houseguestd` that was just built. It also checks that `setup` and `test` stop and ask for
-  `--yes` when nobody can answer their question, and that `run` says so when it runs outside every
-  shared folder.
+  `--yes` when nobody can answer their question, that `run` says so when it runs outside every
+  shared folder, that `down` turns the VM off and says so, and that `houseguest help` shows the
+  settings file in use and the same environment variables as [SETUP.md](SETUP.md).
 
 Each script also proved that it can fail. The checks added after a review were run against the code
 before the fix they guard, and the interrupt counters were checked with a build that never wakes on
 interrupts. The small `tests\check_*.ps1` scripts repeat single checks so they can be broken on purpose
 quickly; `check_test_vm.ps1` checks that the scripts above use the user's VM and stop otherwise (it uses
-VM names that do not exist, so it starts nothing).
+VM names that do not exist, so it starts nothing). `check_help.ps1` needs no VM.

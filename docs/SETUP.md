@@ -1,7 +1,8 @@
 # Making a QNX 8.0 VM for Houseguest
 
-Houseguest uses a VM made by `mkqnximage`, which comes with the QNX SDP 8.0. If you have one, skip to
-`houseguest setup` in the README.
+This is step 2 of the Quick start in the [README](../README.md). Run it in the same Command Prompt as
+step 1, where the SDP's `qnxsdp-env.bat` ran. If you already have a VM made with
+`mkqnximage --type=vbox`, skip to step 3 there.
 
 ## Before you start
 
@@ -18,17 +19,21 @@ Houseguest uses a VM made by `mkqnximage`, which comes with the QNX SDP 8.0. If 
 Below it is `hgvm`. A later `mkqnximage` in the same folder with another `--hostname` renames the VM; run
 `houseguest setup` again after that, so the settings have the new name.
 
-In a Command Prompt where the SDP's `qnxsdp-env.bat` ran:
+Start in a new folder (`mkdir` must not say that it already exists):
 
 ```
 mkdir C:\qnxvm
-cd C:\qnxvm
+cd /d C:\qnxvm
 set "PATH=C:\Program Files\Oracle\VirtualBox;%PATH%"
 VBoxManage list vms
 ssh-keygen -t ed25519 -N "" -f hg_key
-mkqnximage --type=vbox --hostname=hgvm --ssh-ident=hg_key.pub --run=-h
+mkqnximage --type=vbox --hostname=hgvm --ssh-ident=hg_key.pub --run=-h --force
 set HOUSEGUEST_KEY=C:\qnxvm\hg_key
 ```
+
+`mkqnximage` starts only in an empty folder unless it gets `--force`. This folder already holds the key,
+so the line needs `--force`. Without it, `mkqnximage` stops at once and makes nothing. `--force` changes
+nothing else.
 
 The quotes in the `set "PATH=..."` line keep the space in `Program Files` from splitting the line.
 `mkqnximage` passes its arguments through bash, so a `\` in them disappears: keep the key in the VM
@@ -36,23 +41,26 @@ folder as above, or give a relative path written with `/` (`--ssh-ident=../keys/
 and non-ASCII letters out of the arguments.
 
 This makes the VM `hgvm` (default settings: 1 GB of RAM, 2 CPUs, the host-only network with DHCP) and
-starts it without a window. Then:
+starts it without a window.
 
-```
-houseguest setup C:\qnxvm
-houseguest doctor
-```
-
-`setup` reads the VM name from `local\options` and keeps it, and the key in `HOUSEGUEST_KEY`, in the
-settings: a new Command Prompt finds both. `doctor` checks VirtualBox, the VM, its host-only network
-and DHCP server, the SDP and the ssh key, and prints one line on how to fix each problem it finds.
+Now go back to step 3 of the Quick start and stay in this Command Prompt. A `set` line lasts only for its
+window. `houseguest setup` saves the VM name and the key from `HOUSEGUEST_KEY` in the settings, so later
+windows find both.
 
 ## Settings
 
 Settings live in `%USERPROFILE%\.houseguest\settings.json` (`setup` writes the VM name, the image folder
-and the key; `share add` and `share rm` the shares). Environment variables override them:
-`HOUSEGUEST_VM` (VM name), `HOUSEGUEST_KEY` (ssh private key, default `%USERPROFILE%\.ssh\id_ed25519`),
-`QNX_SDP` (SDP folder), `HOUSEGUEST_HOME` (another folder for the settings).
+and the key; `share add` and `share rm` the shares). `houseguest help` shows the file in use. These
+environment variables override the settings:
+
+- `HOUSEGUEST_VM`: the VM name (default `qnxvm`)
+- `HOUSEGUEST_KEY`: the ssh private key (default `%USERPROFILE%\.ssh\id_ed25519`)
+- `HOUSEGUEST_USER`: the user on QNX (default `root`)
+- `HOUSEGUEST_IP`: the VM's address, needed only before `houseguestd` has run once
+- `HOUSEGUEST_SSH_OPTS`: more ssh options, separated by spaces
+- `HOUSEGUEST_HOME`: another folder for the settings
+- `QNX_SDP`: the SDP folder (not needed where `qnxsdp-env.bat` ran)
+- `VBOX_MSI_INSTALL_PATH`: the VirtualBox folder (its installer sets it)
 
 ## Turning off the run command
 

@@ -102,9 +102,12 @@ function Get-RunHeader {
     $qnx = (@(Invoke-Qnx 'uname -srm' 2>$null) -join ' ')
     $outHash = "missing"; $f = Join-Path $root "out\houseguestd"
     if (Test-Path $f) { $outHash = (Get-FileHash $f -Algorithm SHA256).Hash.Substring(0, 16).ToLower() }
+    # the product name, as Windows 11 still reports version 10.0 (10.0.26300 is Windows 11)
+    $os = "Windows $([Environment]::OSVersion.Version)"
+    try { $w = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop; $os = "$($w.Caption), build $($w.BuildNumber)" } catch { }
     return @("# Houseguest test log $(Get-Date -Format 'yyyy-MM-dd HH:mm')",
              "# commit $commit",
-             "# host Windows $([Environment]::OSVersion.Version), VirtualBox $vbv, VM '$HgVm' with $mem",
+             "# host $os, VirtualBox $vbv, VM '$HgVm' with $mem",
              "# guest $qnx, built with the SDP in $(if ($env:QNX_SDP) { 'QNX_SDP' } else { 'the SDP environment' })",
              "# out\houseguestd sha256 $outHash")
 }

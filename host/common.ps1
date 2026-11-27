@@ -2,14 +2,18 @@
 # SPDX-License-Identifier: MIT
 #
 # Settings live outside the repository in %USERPROFILE%\.houseguest\settings.json (written by
-# "houseguest setup" and "houseguest share"); environment variables win over the file:
-#   HOUSEGUEST_VM        VirtualBox VM name (default qnxvm)
-#   HOUSEGUEST_KEY       ssh private key for the QNX user (default %USERPROFILE%\.ssh\id_ed25519,
-#                        the key whose .pub was given to mkqnximage --ssh-ident)
-#   HOUSEGUEST_USER      user on QNX (default root)
-#   HOUSEGUEST_IP        the VM's address; only needed before houseguestd has run once (it publishes /Houseguest/IP)
-#   HOUSEGUEST_SSH_OPTS  more ssh options, separated by spaces
-#   QNX_SDP              the QNX SDP 8.0 folder (or run qnxsdp-env.bat first)
+# "houseguest setup" and "houseguest share"); the environment variables in $HgEnvVars win over the file.
+# "houseguest help" prints that list, and tests\check_help.ps1 checks that docs\SETUP.md names the same ones.
+$HgEnvVars = [ordered]@{
+    HOUSEGUEST_VM         = "VirtualBox VM name (default qnxvm)"
+    HOUSEGUEST_KEY        = "ssh private key for QNX (default %USERPROFILE%\.ssh\id_ed25519)"
+    HOUSEGUEST_USER       = "user on QNX (default root)"
+    HOUSEGUEST_IP         = "the VM's address, needed only before houseguestd has run once"
+    HOUSEGUEST_SSH_OPTS   = "more ssh options, separated by spaces"
+    HOUSEGUEST_HOME       = "another folder for the settings (default %USERPROFILE%\.houseguest)"
+    QNX_SDP               = "the QNX SDP 8.0 folder (not needed after qnxsdp-env.bat)"
+    VBOX_MSI_INSTALL_PATH = "the VirtualBox folder (its installer sets it)"
+}
 $HgHome = if ($env:HOUSEGUEST_HOME) { $env:HOUSEGUEST_HOME } else { Join-Path $HOME ".houseguest" }   # tests use their own
 $HgSettingsFile = Join-Path $HgHome "settings.json"
 function Get-HgSettings {

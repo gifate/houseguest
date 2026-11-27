@@ -18,7 +18,7 @@ $userVm = $HgVm
 if (-not $Vm) { $Vm = $userVm }
 Use-HgTestHome (Join-Path $PSScriptRoot "work\home") $Vm
 $t = $Work
-$Expected = 58
+$Expected = 61
 $log = New-Object System.Collections.Generic.List[string]
 . (Join-Path $PSScriptRoot "lib.ps1")      # (common.ps1 again, now with the test's settings and the same VM)
 $why = Get-HgTestVmProblem $userVm
@@ -172,6 +172,10 @@ try {
     $r = Wait-HgAsync (Start-HgAsync $Work @("setup", $Work) @{} -NoInput) 30000
     if ($r.Rc -eq 1 -and $r.Err -match '--yes' -and -not ($r.Text -match 'building|local\\options')) { Add-Result "PASS houseguest setup with nobody to answer its question stops before it builds or rebuilds anything" }
     else { Add-Result "FAIL setup without a console: rc=$($r.Rc) $($r.Text)" }
+    # help: the settings file in use and the same environment variables as docs\SETUP.md (2 lines)
+    $ErrorActionPreference = "Continue"
+    foreach ($l in @(& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "check_help.ps1"))) { Add-Result "$l" }
+    $ErrorActionPreference = "Stop"
     $r = Invoke-HgTimed $Work @("run", "--", "sh", "-c", "echo first; sleep 3; echo second")
     $first = @($r.Lines | Where-Object { $_.Line -eq 'first' })
     if ($r.Rc -eq 0 -and $first.Count -eq 1 -and $first[0].T -lt ($r.Total - 2) -and @($r.Lines | Where-Object { $_.Line -eq 'second' }).Count -eq 1) {
@@ -390,7 +394,10 @@ try {
     if ($r.Rc -eq 0 -and $r.Text -match "jp $token") { Add-Result "PASS a folder with a Japanese name and a space is shared again after down and up" } else { Add-Result "FAIL Japanese folder after down/up: rc=$($r.Rc) $($r.Text)" }
     $r = Invoke-HgIn $jpDir @("run", "pwd")
     if ($r.Rc -eq 0 -and @($r.Out)[-1] -eq '/host/jpshare') { Add-Result "PASS houseguest run works from inside that folder (/host/jpshare)" } else { Add-Result "FAIL run from the Japanese folder: $($r.Text)" }
-    $null = Invoke-Houseguest down
+    $r = Invoke-Houseguest down
+    $st = Get-HgVmState
+    if ($r.Rc -eq 0 -and $st -eq 'poweroff' -and ($r.Out -contains "the VM '$HgVm' is off")) { Add-Result "PASS houseguest down turns the VM off and says so" }
+    else { Add-Result "FAIL houseguest down: rc=$($r.Rc) state=$st $($r.Text)" }
     & $vb modifyvm $HgVm --cableconnected1 on
     $cableOff = $false
     $r = Invoke-Houseguest up

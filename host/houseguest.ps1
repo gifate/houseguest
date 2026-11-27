@@ -15,12 +15,12 @@
 #   houseguest sh [command]                    a shell on QNX (ssh)
 #   houseguest status [--json]                 VM, houseguestd, shares, address, QNX version, clock
 #   houseguest doctor                          check VirtualBox, the VM, its network, the SDP, the key
-#   houseguest down                            shut the VM down
+#   houseguest down                            write the VM's disks out and turn it off
 #   houseguest test [--yes]                    build and copy the test programs, run the test scripts
 #   houseguest restart                         restart houseguestd on QNX (ssh)
 #
-# Settings: %USERPROFILE%\.houseguest\settings.json; environment variables HOUSEGUEST_VM, HOUSEGUEST_KEY,
-# HOUSEGUEST_USER, HOUSEGUEST_SSH_OPTS, QNX_SDP win over it (see common.ps1).
+# Settings: %USERPROFILE%\.houseguest\settings.json (help prints the file in use and the environment
+# variables that win over it: $HgEnvVars in common.ps1).
 $ErrorActionPreference = "Continue"
 $HgOldEncoding = $null
 try { $HgOldEncoding = [Console]::OutputEncoding; [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }   # QNX writes UTF-8 (Japanese file names, output); put back at the end
@@ -478,10 +478,16 @@ switch ($cmd) {
         exit $script:bad
     }
     "down" {
-        if (-not (Test-Running)) { exit 0 }
-        # the QNX image does not answer the ACPI power button: write the disks out, then power off
-        $null = Invoke-QnxQuiet "sync; sync; echo synced"
-        & $vb controlvm $Vm poweroff 2>$null | Out-Null
+        $state = Get-VmState
+        if (-not $state) { Stop-Houseguest "VirtualBox has no VM named '$Vm' (set HOUSEGUEST_VM or run houseguest setup)" }
+        if ($state -eq "running") {
+            # the QNX image does not answer the ACPI power button: write the disks out, then power off
+            $null = Invoke-QnxQuiet "sync; sync; echo synced"
+            & $vb controlvm $Vm poweroff 2>$null | Out-Null
+            $state = Get-VmState
+        }
+        if ($state -eq "running") { Stop-Houseguest "the VM '$Vm' is still running" }
+        Write-Output "the VM '$Vm' is $(if ($state -eq 'poweroff' -or $state -eq 'aborted') { 'off' } else { $state })"
         exit 0
     }
     "test" {
@@ -536,7 +542,11 @@ switch ($cmd) {
         exit 0
     }
     default {
-        Get-Content $PSCommandPath | Select-Object -Skip 3 -First 20 | ForEach-Object { $_ -replace '^# ?', '' }
+        Get-Content $PSCommandPath | Select-Object -Skip 3 -First 17 | ForEach-Object { $_ -replace '^# ?', '' }
+        Write-Output ""
+        Write-Output "Settings: $HgSettingsFile"
+        Write-Output "Environment variables win over the settings:"
+        foreach ($k in $HgEnvVars.Keys) { Write-Output ("  {0,-22}{1}" -f $k, $HgEnvVars[$k]) }
         exit $(if ($cmd -eq "help") { 0 } else { 1 })
     }
 }
