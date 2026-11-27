@@ -37,6 +37,9 @@ function Invoke-Ssh([string]$cmd, [string[]]$opts = @()) {
     [pscustomobject]@{ Rc = $p.ExitCode; Out = @(($o.Result -replace "`r", "") -split "`n" | Where-Object { $_ -ne "" }); Err = $e.Result.Trim() }
 }
 
+# ssh's warnings span many lines: one line for a FAIL message (every other line would count as a result)
+function Get-OneLine([string]$s) { return ($s -replace '\s*[\r\n]+\s*', ' ').Trim() }
+
 $state = Get-HgVmState
 if ($state -ne "running" -or -not (Get-HgIp)) {
     "FAIL first ssh login: the VM '$HgVm' is $state or has no address (houseguest up)"
@@ -49,14 +52,14 @@ if ($state -ne "running" -or -not (Get-HgIp)) {
 $r = Invoke-Ssh 'echo houseguest-ssh-ok'
 $saved = [IO.File]::ReadAllText($kh) -match ("(?m)^" + [regex]::Escape($alias) + " ")
 if ($r.Rc -eq 0 -and ($r.Out -contains 'houseguest-ssh-ok') -and $r.Err -eq "" -and $saved) { "PASS the first ssh login to the VM prints no known-hosts warning and saves the host key" }
-else { "FAIL first ssh login: rc=$($r.Rc) saved=$saved stderr='$($r.Err)'"; $fails++ }
+else { "FAIL first ssh login: rc=$($r.Rc) saved=$saved stderr='$(Get-OneLine $r.Err)'"; $fails++ }
 
 # 2. A changed host key (another ed25519 key under the same name) still stops ssh, with its error on stderr
 $blob = [byte[]](0, 0, 0, 11) + [Text.Encoding]::ASCII.GetBytes("ssh-ed25519") + [byte[]](0, 0, 0, 32) + [byte[]](@(0x5A) * 32)
 [IO.File]::WriteAllText($kh, "$alias ssh-ed25519 $([Convert]::ToBase64String($blob))`n")
 $r = Invoke-Ssh 'echo houseguest-ssh-ok'
 if ($r.Rc -ne 0 -and -not ($r.Out -contains 'houseguest-ssh-ok') -and $r.Err -match 'Host key verification failed') { "PASS a changed host key still stops ssh with its error" }
-else { "FAIL changed host key: rc=$($r.Rc) out=$($r.Out -join ',') stderr='$($r.Err)'"; $fails++ }
+else { "FAIL changed host key: rc=$($r.Rc) out=$($r.Out -join ',') stderr='$(Get-OneLine $r.Err)'"; $fails++ }
 [IO.File]::WriteAllText($kh, "")
 
 # 3 and 4. known_hosts in a folder with a space: the first login saves the key in that file (not in one named
@@ -93,7 +96,7 @@ foreach ($form in "short name", "config file") {
                 else { $cfgAt -ge 0 -and $ukhf.Count -eq 0 -and $cfgText -match 'UserKnownHostsFile "[^"]+ [^"]+"' }
     if ($wantForm -and $r1.Rc -eq 0 -and $r1.Err -eq "" -and $saved -and -not (Test-Path -LiteralPath $stray) -and
         $r2.Rc -ne 0 -and $r2.Err -match 'Host key verification failed') { "PASS known_hosts in a folder with a space ($form): the first login saves the host key there and a changed key still stops ssh" }
-    else { "FAIL known_hosts in a folder with a space ($form): option '$optKh', first rc=$($r1.Rc) saved=$saved stray=$(Test-Path -LiteralPath $stray) stderr='$($r1.Err)', changed rc=$($r2.Rc) stderr='$($r2.Err)'"; $fails++ }
+    else { "FAIL known_hosts in a folder with a space ($form): option '$optKh', first rc=$($r1.Rc) saved=$saved stray=$(Test-Path -LiteralPath $stray) stderr='$(Get-OneLine $r1.Err)', changed rc=$($r2.Rc) stderr='$(Get-OneLine $r2.Err)'"; $fails++ }
     [IO.File]::WriteAllText($spKh, "")
 }
 
@@ -117,9 +120,14 @@ $saved = [IO.File]::ReadAllText($acKh) -match ("(?m)^" + [regex]::Escape($alias)
 [IO.File]::WriteAllText($acKh, "$alias ssh-ed25519 $([Convert]::ToBase64String($blob))`n")
 $r2 = Invoke-Ssh 'echo houseguest-ssh-ok' $o
 $others = @(Get-ChildItem -LiteralPath $decoy -Force | ForEach-Object { "cafe\" + $_.Name })
-if ($ukhf.Count -eq 1 -and $ukhf[0] -eq "UserKnownHostsFile=$acKh" -and $r1.Rc -eq 0 -and $r1.Err -eq "" -and $saved -and $others.Count -eq 0 -and
+# the accented letter reaches ssh as it is: in the path itself, or (when this clone's path has a space) in the
+# folder's short name, which keeps it, or in the -F config file for a folder without a short name
+$cfgAt = [array]::IndexOf([string[]]$o, "-F")
+$named = if ($cfgAt -ge 0) { [IO.File]::ReadAllText($o[$cfgAt + 1]) -match [regex]::Escape("/$acName/known_hosts`"") }
+         else { $ukhf.Count -eq 1 -and $ukhf[0] -notmatch '\s' -and $ukhf[0].EndsWith("\$acName\known_hosts") }
+if ($named -and $r1.Rc -eq 0 -and $r1.Err -eq "" -and $saved -and $others.Count -eq 0 -and
     $r2.Rc -ne 0 -and $r2.Err -match 'Host key verification failed') { "PASS known_hosts in a folder with an accented letter: the first login saves the host key there and a changed key still stops ssh" }
-else { "FAIL known_hosts in a folder with an accented letter: option '$ukhf', first rc=$($r1.Rc) saved=$saved other files='$($others -join ',')' stderr='$($r1.Err)', changed rc=$($r2.Rc) stderr='$($r2.Err)'"; $fails++ }
+else { "FAIL known_hosts in a folder with an accented letter: option '$ukhf$(if ($cfgAt -ge 0) { ' -F' })', first rc=$($r1.Rc) saved=$saved other files='$($others -join ',')' stderr='$(Get-OneLine $r1.Err)', changed rc=$($r2.Rc) stderr='$(Get-OneLine $r2.Err)'"; $fails++ }
 [IO.File]::WriteAllText($acKh, "")
 
 if ($fails -gt 0) { exit 1 }

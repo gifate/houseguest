@@ -16,8 +16,8 @@ script or an agent, it stops unless `--yes` is given). It builds the test progra
 `/data/home/root` on the VM over ssh (`tools\dev-deploy.ps1 -NoStart`), then runs `tests\run_rw.ps1` and
 `tests\run_break.ps1`. `run_break.ps1` resets the VM 10 times and unplugs its network cable for a while;
 the cable is plugged back in at the end, also after a failure. On the PC it was tested on (VirtualBox
-7.2.22, a VM with 1 GB of RAM), the whole run takes about 6.5 minutes: about 1 minute for `run_rw.ps1`
-and about 5.5 minutes for `run_break.ps1`. Leave the window open until both `SUMMARY` lines are printed.
+7.2.22, a VM with 1 GB of RAM), the whole run takes about 7 minutes: about 1 minute for `run_rw.ps1`
+and about 6 minutes for `run_break.ps1`. Leave the window open until both `SUMMARY` lines are printed.
 
 The scripts keep their own settings in `tests\work`, but they test only the VM your settings name
 (`houseguest test` passes it as `-Vm`). If that VM is not running, or `-Vm` names another one, they stop
