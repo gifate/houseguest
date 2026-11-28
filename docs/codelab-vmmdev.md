@@ -38,13 +38,19 @@ Duration: 5:00
 - Windows 11 with VirtualBox 7.2 and the QNX SDP 8.0.
 - An x86_64 QNX 8.0 VM made by `mkqnximage --type=vbox`, with ssh access as root. The
   [mkqnximage](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.utilities/topic/m/mkqnximage.html)
-  page shows how; `docs/SETUP.md` in the repository lists the commands.
+  page shows how; [`docs/SETUP.md`](https://github.com/gifate/houseguest/blob/main/docs/SETUP.md) in the
+  Houseguest repository lists the commands.
 - Only one process can own a PCI device. If the VM runs a driver for the VMMDev (for example
   `houseguestd`), stop it first: `slay houseguestd`.
 
 Build on Windows in a Command Prompt where `qnxsdp-env.bat` ran, copy the program to the VM and run it
-there as root. Run `mkqnximage --getip` in the VM's folder to get `<VM address>`. For `<key>`, give the
-private key whose `.pub` file you gave `mkqnximage --ssh-ident` (`C:\qnxvm\hg_key` in `docs/SETUP.md`).
+there as root. Start the VM first (`houseguest up`, or `mkqnximage --run=-h` in its folder). `VBoxManage`
+is in `C:\Program Files\Oracle\VirtualBox`; put that folder on the PATH of each Command Prompt you use here
+with `set "PATH=C:\Program Files\Oracle\VirtualBox;%PATH%"`, as
+[`docs/SETUP.md`](https://github.com/gifate/houseguest/blob/main/docs/SETUP.md) does. Run
+`mkqnximage --getip` in the VM's folder to get `<VM address>`. For `<key>`, give the private key whose
+`.pub` file you gave `mkqnximage --ssh-ident` (`C:\qnxvm\hg_key` in
+[`docs/SETUP.md`](https://github.com/gifate/houseguest/blob/main/docs/SETUP.md)).
 With the OpenSSH client of Windows, give ssh and scp this cipher and MAC, and make the copied file
 executable with `chmod +x`:
 
