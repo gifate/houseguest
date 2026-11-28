@@ -108,7 +108,7 @@ function Get-RunHeader {
     return @("# Houseguest test log $(Get-Date -Format 'yyyy-MM-dd HH:mm')",
              "# commit $commit",
              "# host $os, VirtualBox $vbv, VM '$HgVm' with $mem",
-             "# guest $qnx, built with the SDP in $(if ($env:QNX_SDP) { 'QNX_SDP' } else { 'the SDP environment' })",
+             "# guest $qnx, built with the SDP from $(if ($env:HG_SDP_FROM) { $env:HG_SDP_FROM } elseif ($env:QNX_SDP) { 'QNX_SDP' } elseif ($env:QNX_TARGET) { 'qnxsdp-env.bat' } else { 'an unknown place' })",
              "# out\houseguestd sha256 $outHash")
 }
 

@@ -1,7 +1,7 @@
 # Quick check (VirtualBox installed; no VM, no SDP, no key): TEMP and TMP for mkqnximage and for the test
-# scripts. mkqnximage's mkifs step cannot use a TEMP or TMP folder whose path has a space or a non-ASCII letter
-# ("Failed to create ifs boot image"), and on a Japanese PC Add-Type cannot compile in a TEMP with an accented
-# letter; the default TEMP is under the user's folder. houseguest setup then points TEMP, TMP and TMPDIR of the
+# scripts. mkqnximage and its mkifs step get a TEMP and TMP whose path has no space and only ASCII letters, and
+# on a Japanese PC Add-Type cannot compile in a TEMP with an accented letter; the default TEMP is under the
+# user's folder. houseguest setup then points TEMP, TMP and TMPDIR of the
 # build and of mkqnximage to a plain folder: the short name of TEMP if that is plain, else out\tmp in the
 # Houseguest folder, else local\houseguest\tmp in the VM image folder; houseguest test does the same for its
 # scripts (lines 2c and 5b reach its second and its last place). setup runs mkqnximage in the short name of a
@@ -157,7 +157,7 @@ if ((Test-SetupSaw $r $plain) -and $r.Notes -eq 0 -and -not (Test-Path -LiteralP
 else { "FAIL setup with a plain TEMP: wanted $plain for the build and mkqnximage and no note, got $($r.Text)"; $fails++ }
 
 # 4b. A VM folder with a space in its path (as under a user name like "First Last"): setup runs mkqnximage in
-#     the folder's short name, which has no space (mkqnximage was not tried in a folder with a space), and
+#     the folder's short name, which has no space (mkqnximage gets a folder without spaces), and
 #     saves the folder itself in the settings
 $vmSp = Join-Path $base "vm space"
 New-HgStandInVm $vmSp

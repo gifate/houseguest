@@ -53,7 +53,7 @@ function Get-HgSdpDir {
 }
 
 function Test-HgOddPath([string]$p) { return ($p -match ' ') -or ($p -match '[^\x00-\x7F]') }
-# qcc, mkqnximage and cmd.exe batch lines fail on spaces and non-ASCII letters: use the folder's short (8.3) name,
+# qcc, mkqnximage and cmd.exe batch lines get paths without spaces and non-ASCII letters: the folder's short (8.3) name,
 # which Windows keeps for most folders on the system drive. $null if there is none (or it is not plain either:
 # a short name can keep Japanese letters).
 function Get-HgPlainPath([string]$p) {
@@ -64,9 +64,9 @@ function Get-HgPlainPath([string]$p) {
     return $null
 }
 
-# mkqnximage cannot use a TEMP or TMP folder whose path has a space or a non-ASCII letter: its mkifs step stops
-# with "Failed to create ifs boot image" (seen with Japanese letters and with a space). The default TEMP is under
-# the user's folder, so a user name with such letters is enough. Returns $null when TEMP, TMP and TMPDIR are all
+# The SDP's tools (mkqnximage and its mkifs step) get a TEMP and TMP whose path has no space and only ASCII
+# letters. The default TEMP is under the user's folder, so a user name with a space or other letters puts them
+# there. Returns $null when TEMP, TMP and TMPDIR are all
 # plain; else a plain folder to use for all three, made here if needed: the short name of TMP or TEMP, else out\tmp
 # in the repository, else local\houseguest\tmp in the VM image folder (setup's own folder there, which mkqnximage
 # reads only for the files the snippets name); "" when there is none.
@@ -105,11 +105,11 @@ function Use-HgPlainTemp([string]$repo, [string]$image = "") {
 function Invoke-HgInSdp([string]$sdp, [string]$dir, [string]$cmdline, [string]$repo, [string]$image = "") {
     $tmp = Get-HgPlainTemp $repo $image
     if ($tmp -eq "") {
-        throw "TEMP or TMP ('$(if (Test-HgOddPath $env:TMP) { $env:TMP } else { $env:TEMP })') has a space or a non-ASCII letter, which mkqnximage cannot use, and neither it, the Houseguest folder nor the VM folder has a plain path or short name: in this window, mkdir C:\qnxtmp, then set TEMP=C:\qnxtmp and set TMP=C:\qnxtmp, and run it again"
+        throw "TEMP or TMP ('$(if (Test-HgOddPath $env:TMP) { $env:TMP } else { $env:TEMP })') has a space or a non-ASCII letter, and neither it, the Houseguest folder nor the VM folder has a plain path or short name for the SDP's tools: in this window, mkdir C:\qnxtmp, then set TEMP=C:\qnxtmp and set TMP=C:\qnxtmp, and run it again"
     }
     if ($tmp -and -not $script:HgTempNoted) {
         $script:HgTempNoted = $true
-        "note: TEMP, TMP or TMPDIR has a space or a non-ASCII letter, which mkqnximage cannot use; using $tmp for all three here" | Out-Host
+        "note: TEMP, TMP or TMPDIR has a space or a non-ASCII letter; the SDP's tools get a plain path: using $tmp for all three here" | Out-Host
     }
     $bat = Join-Path $HgHome "run-in-sdp.bat"
     New-Item -ItemType Directory -Force $HgHome | Out-Null

@@ -5,6 +5,9 @@
 // start (type "code ." there): the "set PATH" line and qnxsdp-env.bat last only for that window, and VS Code
 // started from the Start menu has neither. Otherwise, add C:\qnx\houseguest\host to your user Path and set
 // QNX_SDP to your SDP folder (user environment variables), then start VS Code again.
+// VS Code shows no tasks in a folder it has not trusted: answer its question with "Trust Folder & Continue".
+// The problem matcher below is written out here, so qcc warnings reach the Problems panel without the C/C++
+// extension.
 {
     "version": "2.0.0",
     "options": {
@@ -17,7 +20,14 @@
             "command": "(if not defined QNX_TARGET if defined QNX_SDP call \"%QNX_SDP%\\qnxsdp-env.bat\" >nul) & qcc -Vgcc_ntox86_64 -g -Wall -o \"${fileBasenameNoExtension}\" \"${fileBasename}\"",
             "options": { "cwd": "${fileDirname}" },
             "group": { "kind": "build", "isDefault": true },
-            "problemMatcher": "$gcc"
+            "problemMatcher": {
+                "owner": "qcc",
+                "fileLocation": ["autoDetect", "${fileDirname}"],
+                "pattern": {
+                    "regexp": "^(.*?):(\\d+):(\\d*):?\\s+(?:fatal\\s+)?(warning|error):\\s+(.*)$",
+                    "file": 1, "line": 2, "column": 3, "severity": 4, "message": 5
+                }
+            }
         },
         {
             "label": "Run on QNX",

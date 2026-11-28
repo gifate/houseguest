@@ -180,8 +180,8 @@ try {
     # runs with stand-ins, tests\standin.ps1)
     $imageArg = @(); if ($userImage) { $imageArg = @("-Image", $userImage) }   # (5.1 drops an empty argument)
     foreach ($l in @(& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "check_sdp.ps1") @imageArg)) { Add-Result "$l" }
-    # TEMP and TMP with a space or a non-ASCII letter, which mkqnximage (and Add-Type in these scripts) cannot
-    # use: setup and test make them plain, and setup runs mkqnximage in a plain VM folder name (10 lines;
+    # TEMP and TMP with a space or a non-ASCII letter, which mkqnximage gets plain (Add-Type in these scripts
+    # cannot use them): setup and test make them plain, and setup runs mkqnximage in a plain VM folder name (10 lines;
     # houseguest setup and test with stand-ins)
     foreach ($l in @(& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "check_temp.ps1") @imageArg)) { Add-Result "$l" }
     # houseguest sh says nothing on a first login and still stops on a changed host key, also with its settings

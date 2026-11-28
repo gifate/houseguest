@@ -284,7 +284,7 @@ switch ($cmd) {
         if (-not (Test-Path -LiteralPath $optFile)) { Stop-Houseguest "$dir has no local\options (make the VM with mkqnximage --type=vbox first)" }
         # mkqnximage names the VirtualBox VM after the image's host name
         foreach ($l in [IO.File]::ReadAllLines($optFile)) { if ($l -match "^OPT_HOSTNAME='(.+)'$") { if (-not $env:HOUSEGUEST_VM) { $Vm = $Matches[1]; $HgVm = $Vm } } }
-        $plainDir = Get-HgPlainPath $dir    # mkqnximage is not tested with spaces in its folder (Japanese letters worked)
+        $plainDir = Get-HgPlainPath $dir    # mkqnximage gets the folder without spaces: its short name
         # ask before anything is built or written: an N leaves the VM folder as it was (also a -R that the user
         # added to the houseguestd line, which Install-Image writes again without it; tests\check_setup_no.ps1)
         if (-not $yes) {
@@ -301,7 +301,7 @@ switch ($cmd) {
             & $vb controlvm $Vm poweroff 2>$null | Out-Null; Start-Sleep -Seconds 2
         }
         $rc = Invoke-InSdp $(if ($plainDir) { $plainDir } else { $dir }) "call mkqnximage --build=s" $dir
-        if ($rc -ne 0) { Stop-Houseguest "mkqnximage failed (exit $rc), see its output above$(if (-not $plainDir) { "; if it cannot use the folder '$dir' (it has a space or a non-ASCII letter and no plain short name), try a plain path like C:\qnxvm" })" }
+        if ($rc -ne 0) { Stop-Houseguest "mkqnximage failed (exit $rc), see its output above$(if (-not $plainDir) { "; the folder '$dir' has a space or a non-ASCII letter and no plain short name: use a VM folder with a plain path like C:\qnxvm" })" }
         $HgSettings.image = $dir
         $HgSettings.vm = $Vm
         # the SDP that just built houseguestd: a later window without qnxsdp-env.bat (doctor, setup, test) finds it
@@ -519,6 +519,13 @@ switch ($cmd) {
         Assert-Running
         # build.cmd and the doctor checks read QNX_SDP: in a window without qnxsdp-env.bat, pass the saved folder
         $sdp = Find-Sdp
+        # the head of each test log says where the SDP came from (tests\lib.ps1), before QNX_SDP is set here
+        # (the same order as Find-Sdp and Get-HgSdpDir: this window's SDP environment, QNX_SDP, QNX_TARGET, the settings)
+        $env:HG_SDP_FROM = ""
+        if ($sdp -eq "env") { $env:HG_SDP_FROM = "qnxsdp-env.bat" }
+        elseif ($sdp -and $env:QNX_SDP) { $env:HG_SDP_FROM = "QNX_SDP" }
+        elseif ($sdp -and $sdp -ne "$($HgSettings.sdp)") { $env:HG_SDP_FROM = "qnxsdp-env.bat" }
+        elseif ($sdp) { $env:HG_SDP_FROM = "the settings" }
         if ($sdp -and $sdp -ne "env") { $env:QNX_SDP = $sdp }
         & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo "tools\dev-deploy.ps1") -NoStart
         if ($LASTEXITCODE -ne 0) { Stop-Houseguest "could not build or copy the test programs (exit $LASTEXITCODE)" }

@@ -26,7 +26,7 @@ the toolchain `qcc -Vgcc_ntox86_64`; Windows 11.
 
 ## Quick start
 
-You need VirtualBox 7.2, the QNX SDP 8.0 and [Git for Windows](https://git-scm.com/download/win) for
+You need VirtualBox 7.2, the QNX SDP 8.0 and [Git for Windows](https://git-scm.com/install/windows) for
 `git clone` (open the window after installing it, so `git` is on its PATH).
 
 Type all three steps in one window, in order. The commands are for a Command Prompt, so the first line is
@@ -93,6 +93,9 @@ finds the VM, the key and the SDP in its settings, but your own `qcc` needs `qnx
   code .
   ```
 
+  VS Code opens a new folder in Restricted Mode and shows no tasks until you answer "Do you trust the
+  authors of the files in this folder?" with Trust Folder & Continue.
+
 ## How it works
 
 ![Parts of Houseguest](docs/houseguest-parts.svg)
@@ -129,6 +132,11 @@ versions are untested. VirtualBox only: VMware uses a different guest protocol. 
 names, open files and permissions. `/host` speed depends on Windows; keep it off deadline-critical paths.
 Details: [docs/LIMITS.md](docs/LIMITS.md).
 
+## Related work
+
+Houseguest shares folders in place: a file saved on Windows is under `/host` on QNX at once, and a
+program built on Windows runs there without being copied.
+
 Related work: passerelle (QEMU, virtio 9P and virtiofs), qnx-hostshare (QEMU, read-only virtio-9p),
 qnxrun (QEMU, serial transfer), and MINIX 3's vbox and vbfs (2012, the same VirtualBox device driven from
 user space). Houseguest takes the VirtualBox route: the VMMDev and its shared-folder protocol.
@@ -153,7 +161,7 @@ defines the wire structures itself. Where each interface value was checked:
 
 Houseguest was built with Claude Code, an AI coding agent that uses Anthropic's Claude models. The
 agent wrote the C and PowerShell code, ran the tests on a QNX 8.0 VM and wrote these documents. Separate
-AI review sessions read the code and the test logs. The problems they found were fixed, and most of
+AI review sessions read the code and the test logs. The problems they found were fixed, and many of
 them now have a test.
 
 I decided to enter the QNX hackathon.

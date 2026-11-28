@@ -2,19 +2,25 @@
 
 This is step 2 of the Quick start in the [README](../README.md). Run it in the same Command Prompt as
 step 1, where the SDP's `qnxsdp-env.bat` ran. If you already have a VM made with
-`mkqnximage --type=vbox`, skip to step 3 there.
+`mkqnximage --type=vbox --ssh-ident=<your .pub>`, set `HOUSEGUEST_KEY` to the matching private key and
+skip to step 3 there, with the VM's folder in place of `C:\qnxvm`.
 
 ## Before you start
 
 - VirtualBox needs a host-only network with a DHCP server before `mkqnximage` can make the VM (the
-  `mkqnximage` page in the QNX documentation says so). In VirtualBox Manager: Network, Host-only Networks,
-  create one and enable its DHCP server.
+  `mkqnximage` page in the QNX documentation says so). See first whether you have one:
+
+  ```
+  "C:\Program Files\Oracle\VirtualBox\VBoxManage" list dhcpservers
+  ```
+
+  It shows `Enabled:        Yes` for a DHCP server that is on. Only if it shows none, make one in
+  VirtualBox Manager: Network, Host-only Networks, create one and enable its DHCP server.
 - Use a key without a passphrase. Houseguest runs `ssh` without prompts (`BatchMode`), so a key that asks
   for a passphrase cannot log in.
-- `mkqnximage` stops with `Failed to create ifs boot image`, and makes no VM, when the path of the TEMP
-  folder has a space or Japanese letters (other non-ASCII letters were not tried). TEMP is under your user
-  folder, so this happens when your Windows user name has them; `echo %TEMP%` shows the path. If it has
-  them, first type these lines in this window (any folder with a plain path will do):
+- Give `mkqnximage` a TEMP folder whose path has no space and only ASCII letters. `echo %TEMP%` shows
+  the path. TEMP is under your user folder, so a Windows user name with a space or non-ASCII letters puts
+  them there. In that case, first type these lines in this window (any folder with a plain path will do):
 
   ```
   mkdir C:\qnxtmp
@@ -49,16 +55,15 @@ so the line needs `--force`. Without it, `mkqnximage` stops at once and makes no
 nothing else.
 
 The quotes in the `set "PATH=..."` line keep the space in `Program Files` from splitting the line.
-`mkqnximage` passes its arguments through bash, so a `\` in them disappears: keep the key in the VM
-folder as above, or give a relative path written with `/` (`--ssh-ident=../keys/hg_key.pub`). Keep spaces
-and non-ASCII letters out of the arguments.
+Write the paths in the arguments of `mkqnximage` with `/`, not `\`, and without spaces or non-ASCII
+letters: keep the key in the VM folder as above, or give a relative path such as
+`--ssh-ident=../keys/hg_key.pub`.
 
 This makes the VM `hgvm` (default settings: 1 GB of RAM, 2 CPUs, the host-only network with DHCP) and
-starts it without a window. `mkqnximage`
-first prints `Options changed` and is then quiet for a while. Then it prints
-about 25 lines (`Generating ...`, `Building disk . . .`), ends with `For full list of options, run
-"mkqnximage --options"` and gives the prompt back. The second `VBoxManage list vms` shows `"hgvm"` when the
-VM is there.
+starts it without a window. `mkqnximage` first prints `Options changed` and is then quiet for a while;
+wait until it prints the lines of the build (`Generating ...`, `Building disk . . .`), ends with
+`For full list of options, run "mkqnximage --options"` and gives the prompt back. The second
+`VBoxManage list vms` shows `"hgvm"` when the VM is there.
 
 Now go back to step 3 of the Quick start and stay in this Command Prompt. A `set` line lasts only for its
 window. `houseguest setup` saves the VM name, the key from `HOUSEGUEST_KEY` and the SDP folder in the
@@ -90,9 +95,9 @@ Command Prompt of the Quick start, where `qnxsdp-env.bat` ran:
 2. Open `local\snippets\post_start.custom` in your VM folder. Add a space and `-R` to the end of the
    line with `/system/bin/houseguestd`, and save the file.
 3. Rebuild the image's system partition in the VM folder. Like `houseguest setup`, this empties `/data`
-   in the VM. If the path of your TEMP folder has a space or Japanese letters, first type the three
-   lines from [Before you start](#before-you-start) in this window. `houseguest setup` finds a plain
-   folder for its own `mkqnximage`, but this `mkqnximage` does not. (`mkdir` may say that the folder
+   in the VM. If `echo %TEMP%` shows a space or non-ASCII letters, first type the three lines
+   from [Before you start](#before-you-start) in this window. `houseguest setup` finds a plain folder
+   for its own `mkqnximage`, but this `mkqnximage` does not. (`mkdir` may say that the folder
    already exists; that is fine.)
 
    ```

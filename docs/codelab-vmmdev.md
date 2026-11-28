@@ -1,4 +1,3 @@
----
 id: qnx-vmmdev-interrupt-thread
 title: Write a user-space PCI driver with an interrupt service thread (no hardware needed)
 summary: Find the VirtualBox guest device with libpci, send it requests through an I/O port, and wake an interrupt service thread from the host. QNX 8.0 in a VirtualBox VM on Windows.
@@ -6,10 +5,10 @@ categories: Storage & Hardware
 tags: intermediate
 platforms: VirtualBox, Windows
 published: 2026-12-12
+featured: false
 status: draft
 authors: gifate
 feedback_link: https://github.com/qnx/codelabs/issues
----
 
 # Write a user-space PCI driver with an interrupt service thread
 
@@ -63,9 +62,8 @@ is enough, `_NTO_IO_LEVEL_1`:
 ThreadCtl(_NTO_TCTL_IO_LEVEL, (void *)(uintptr_t)_NTO_IO_LEVEL_1);
 ```
 
-Do this before the first `libpci` call. In this VM the PCI library reads the configuration space with
-`in`/`out` instructions inside your process: without the privilege, `pci_device_find()` ends the program
-with "Memory fault". Run the program as root, or `ThreadCtl()` fails.
+Do this before the first `libpci` call: in this VM the PCI library reads the configuration space with
+`in`/`out` instructions inside your process, so it needs the privilege too. Run the program as root.
 
 ## Find the device
 
@@ -122,10 +120,9 @@ page = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, tm, 0);
 mem_offset64(page, NOFD, 4096, &pa, &contig);
 ```
 
-Why not `/memory/below4G/ram/sysram`? Look at `pidin syspage=asinfo` in the VM. Its startup files only
-the RAM from 16 MB to 96 MB under that name and the rest of the RAM under `/memory/device/ram/sysram`.
-The small range can be used up at boot, and then `mmap()` fails with ENOMEM. `/memory/below4G` takes
-system RAM anywhere below 4 GB.
+Open `/memory/below4G` itself, not `/memory/below4G/ram/sysram`. `pidin syspage=asinfo` in the VM shows
+the names the startup gives the RAM: only part of the RAM below 4 GB is under `/memory/below4G/ram/sysram`,
+while `/memory/below4G` takes system RAM anywhere below 4 GB.
 
 ## Send requests
 
