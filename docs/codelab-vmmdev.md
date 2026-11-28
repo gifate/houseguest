@@ -41,7 +41,7 @@ Duration: 5:00
   page shows how; [`docs/SETUP.md`](https://github.com/gifate/houseguest/blob/main/docs/SETUP.md) in the
   Houseguest repository lists the commands.
 - Only one process can own a PCI device. If the VM runs a driver for the VMMDev (for example
-  `houseguestd`), stop it first: `slay houseguestd`.
+  `houseguestd`), stop it first: `slay -f houseguestd`.
 
 Build on Windows in a Command Prompt where `qnxsdp-env.bat` ran, copy the program to the VM and run it
 there as root. Start the VM first (`houseguest up`, or `mkqnximage --run=-h` in its folder). `VBoxManage`
