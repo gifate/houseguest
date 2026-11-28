@@ -47,6 +47,8 @@ with 1 GB and 5 GB of RAM. Anything else is untested, including:
 - If the worker is killed, the supervisor starts a new one at once. The new worker cancels what the old
   one left waiting on the host and disconnects its host connections, so Windows releases the files QNX
   had open.
+- A `houseguest run` started before the new worker is up ends with 125 ("houseguestd stopped or was
+  restarted"). Wait until `houseguest status` shows houseguestd ready, then run the command again.
 - If both the supervisor and the worker are killed, `houseguest status` says houseguestd does not answer
   and `houseguest restart` brings it back.
 - `slay houseguestd` (SIGTERM) stops it cleanly: nothing is left waiting on the host.

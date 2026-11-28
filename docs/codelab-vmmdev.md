@@ -43,12 +43,15 @@ Duration: 5:00
   `houseguestd`), stop it first: `slay houseguestd`.
 
 Build on Windows in a Command Prompt where `qnxsdp-env.bat` ran, copy the program to the VM and run it
-there as root:
+there as root. Run `mkqnximage --getip` in the VM's folder to get `<VM address>`. For `<key>`, give the
+private key whose `.pub` file you gave `mkqnximage --ssh-ident` (`C:\qnxvm\hg_key` in `docs/SETUP.md`).
+With the OpenSSH client of Windows, give ssh and scp this cipher and MAC, and make the copied file
+executable with `chmod +x`:
 
 ```
 qcc -Vgcc_ntox86_64 -o vmmdev-hello vmmdev-hello.c -lpci
-scp vmmdev-hello root@<VM address>:/tmp/
-ssh root@<VM address> /tmp/vmmdev-hello
+scp -i <key> -c aes128-ctr -o MACs=hmac-sha2-256 vmmdev-hello root@<VM address>:/tmp/
+ssh -i <key> -c aes128-ctr -o MACs=hmac-sha2-256 root@<VM address> "chmod +x /tmp/vmmdev-hello && /tmp/vmmdev-hello"
 ```
 
 ## Get I/O privilege first
@@ -179,7 +182,7 @@ which events were pending, and reading them lowers the line. Pass `_NTO_INTR_WAI
 next `InterruptWait()` so the kernel unmasks the line again. If the events are 0, another device shares
 the line; wait again.
 
-The whole run, in our VM (your addresses and clock will differ):
+The whole run, in my VM (your addresses and clock will differ):
 
 ```
 VMMDev: I/O port 0xd040, interrupt 11
@@ -210,4 +213,6 @@ Duration: 2:00
 
 Oracle, Java, MySQL, and NetSuite are registered trademarks of Oracle and/or its affiliates. VirtualBox
 is a registered trademark of Oracle and/or its affiliates. QNX is a trademark or registered trademark of
-BlackBerry Limited. Other names may be trademarks of their respective owners.
+BlackBerry Limited. Microsoft, PowerShell and Windows are trademarks of the Microsoft group of companies.
+Other names may be trademarks of their respective owners. Houseguest is an independent project. It is
+not affiliated with or endorsed by Oracle, BlackBerry or Microsoft.
