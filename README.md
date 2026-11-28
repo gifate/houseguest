@@ -1,6 +1,6 @@
 # Houseguest
 
-Shared folders, clock sync and a run command that needs no network, for QNX 8.0 guests on VirtualBox.
+Shared folders, clock sync and a run command that needs no network, for QNX 8.0 guests in VirtualBox virtual machines.
 Save a file on Windows and QNX sees it under `/host`; build on Windows and run it on QNX without copying.
 
 ```
@@ -134,10 +134,7 @@ Details: [docs/LIMITS.md](docs/LIMITS.md).
 
 ## Related work
 
-Houseguest shares folders in place: a file saved on Windows is under `/host` on QNX at once, and a
-program built on Windows runs there without being copied.
-
-Related work: passerelle (QEMU, virtio 9P and virtiofs), qnx-hostshare (QEMU, read-only virtio-9p),
+passerelle (QEMU, virtio 9P and virtiofs), qnx-hostshare (QEMU, read-only virtio-9p),
 qnxrun (QEMU, serial transfer), and MINIX 3's vbox and vbfs (2012, the same VirtualBox device driven from
 user space). Houseguest takes the VirtualBox route: the VMMDev and its shared-folder protocol.
 

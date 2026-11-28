@@ -83,8 +83,8 @@ sigint)
     else echo "FAIL houseguestd stopped serving after SIGINT"; fi
     ;;
 alive)
-    # pidin exits 0 even for a process that does not exist: count its lines (one per process) and use
-    # /host once. Started without flags, houseguestd is two processes: the supervisor and the worker.
+    # count pidin's lines (one per process) and use /host once.
+    # Started without flags, houseguestd is two processes: the supervisor and the worker.
     n=$(pidin -p houseguestd -f aN 2>/dev/null | grep -c houseguestd)
     if [ "${n:-0}" -eq 2 ] && ls /host/hgtest > /dev/null 2>&1; then echo "PASS houseguestd alive (supervisor and worker) and /host answers${2:+ ($2)}"
     else echo "FAIL houseguestd not running as supervisor and worker, or /host not answering (processes: ${n:-0})${2:+ ($2)}"; fi

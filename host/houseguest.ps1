@@ -491,7 +491,7 @@ switch ($cmd) {
         $state = Get-VmState
         if (-not $state) { Stop-Houseguest "VirtualBox has no VM named '$Vm' (set HOUSEGUEST_VM or run houseguest setup)" }
         if ($state -eq "running") {
-            # the QNX image does not answer the ACPI power button: write the disks out, then power off
+            # write the disks out, then power off
             $null = Invoke-QnxQuiet "sync; sync; echo synced"
             & $vb controlvm $Vm poweroff 2>$null | Out-Null
             $state = Get-VmState

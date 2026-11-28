@@ -37,10 +37,10 @@ int hg_dma_alloc(hg_dma_t *d, size_t len, int below4g)
 
     len = (len + PAGE_SZ - 1) & ~(size_t)(PAGE_SZ - 1);
     if (below4g) {
-        /* Contiguous system RAM below 4 GB. The pool is /memory/below4G, not /memory/below4G/ram/sysram:
-         * in mkqnximage's VirtualBox VM the startup files only 16-96 MB under that narrower name
-         * (pidin syspage=asinfo), and that range can be used up at boot, which makes mmap() fail
-         * with ENOMEM. */
+        /* Contiguous system RAM below 4 GB: open /memory/below4G itself (system RAM
+         * anywhere below 4 GB), not the narrower /memory/below4G/ram/sysram.
+         * POSIX_TYPED_MEM_ALLOCATE_CONTIG asks for one physically contiguous range,
+         * and the VMMDev port takes a 32-bit physical address. */
         int tm = posix_typed_mem_open("/memory/below4G", O_RDWR, POSIX_TYPED_MEM_ALLOCATE_CONTIG);
         if (tm >= 0) {
             va = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, tm, 0);

@@ -191,7 +191,7 @@ function Get-HgSshOpts {
     $a = @("-i", $HgKey, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
            "-o", "StrictHostKeyChecking=accept-new", "-o", "HostKeyAlias=houseguest-$HgVm")
     $a += @(Get-HgKnownHostsArgs $HgState)       # (+= adds each item; inside @(...) it would be one nested item)
-    # Windows OpenSSH 9.5 with the QNX 8.0 sshd: the default cipher/MAC pair fails ("Corrupted MAC")
+    # a cipher and MAC that both Windows OpenSSH and the QNX 8.0 sshd use
     $a += @("-c", "aes128-ctr", "-o", "MACs=hmac-sha2-256")
     # errors only: no "Warning: Permanently added ... to the list of known hosts" on the first login, but a
     # changed host key still stops ssh with its warning (tests\check_ssh_quiet.ps1). ssh keeps the first value

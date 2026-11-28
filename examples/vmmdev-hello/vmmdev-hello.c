@@ -118,8 +118,8 @@ int main(void)
     }
 
     /* Step 5: one physically contiguous page below 4 GB (the port takes a 32-bit address) */
-    /* Typed memory: system RAM in the region below 4 GB. (The narrower /memory/below4G/ram/sysram
-     * covers only 16-96 MB in this VM and can be used up; see pidin syspage=asinfo.) */
+    /* Typed memory: open /memory/below4G itself, which takes system RAM anywhere below 4 GB
+     * (not the narrower /memory/below4G/ram/sysram). */
     tm = posix_typed_mem_open("/memory/below4G", O_RDWR, POSIX_TYPED_MEM_ALLOCATE_CONTIG);
     page = (tm < 0) ? MAP_FAILED : mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, tm, 0);
     if (tm >= 0)
